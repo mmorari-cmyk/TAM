@@ -13,5 +13,5 @@ Espacio de entregas de actividades del curso de **Teoría de Aprendizaje de Máq
 
 ---
 
-📌 Toda la información y código fuente están disponibles directamente en este cuaderno y la Visualizacion Streamlit:
-👉([https://share.streamlit.io](https://share.streamlit.io))
+📌 Toda la información y código fuente están disponibles en [`clasificador_mnist`](./clasificador_mnist) y la visualización en Streamlit:
+👉 [Abrir aplicación en Streamlit](https://y4lkprdikorh6qsqxutdo6.streamlit.app/)
