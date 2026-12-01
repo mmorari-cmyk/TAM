@@ -14,4 +14,4 @@ Espacio de entregas de actividades del curso de **Teoría de Aprendizaje de Máq
 ---
 
 📌 Toda la información y código fuente están disponibles directamente en este cuaderno y la Visualizacion Streamlit:
-👉https://jairt20-tam-2026-2-streamlit-app-82vlb5.streamlit.app/
+👉([https://share.streamlit.io](https://share.streamlit.io))
