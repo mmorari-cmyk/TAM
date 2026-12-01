@@ -14,9 +14,10 @@ MODEL_DENSE_PATH = BASE_DIR / "mnist_model.keras"
 MODEL_CONV_PATH = BASE_DIR / "mnist_model_conv.keras"
 
 st.set_page_config(
-    page_title="TAM - Clasificador MNIST (Densa & CNN)",
+    page_title="TAM · Clasificador MNIST",
     page_icon="🔢",
     layout="wide",
+    initial_sidebar_state="collapsed",
 )
 
 
@@ -112,88 +113,169 @@ def preprocess_opencv_single_digit(cv_img):
     return {"canvas": canvas / 255.0, "box": (x1, y1, x2 - x1, y2 - y1)}, bin_img
 
 
-def render_cnn_inspection(model, model_input):
-    """Display learned 3x3 filters and intermediate feature maps for Conv2D layers."""
-    st.markdown("---")
-    st.subheader("Inspección Convolucional: Filtros y Feature Maps")
-    conv_layers = [
-        layer for layer in model.layers
-        if isinstance(layer, keras.layers.Conv2D)
-    ]
-    if not conv_layers:
+def render_controls():
+    """Render top configuration panel and return selected model flag and uploaded image."""
+    with st.container(border=True):
+        col_arch, col_source, col_input = st.columns([1.2, 1.0, 1.8])
+
+        with col_arch:
+            model_choice = st.radio(
+                "Arquitectura del modelo",
+                ["CNN 2D (Conv [32, 64])", "MLP Densa ([64, 64])"],
+                horizontal=True,
+            )
+
+        with col_source:
+            input_mode = st.radio(
+                "Fuente de imagen",
+                ["Subir imagen", "Cámara"],
+                horizontal=True,
+            )
+
+        with col_input:
+            if input_mode == "Subir imagen":
+                uploaded_file = st.file_uploader(
+                    "Archivo de imagen (JPG, PNG, WEBP)",
+                    type=["jpg", "jpeg", "png", "webp"],
+                )
+            else:
+                uploaded_file = st.camera_input("Capturar dígito con cámara")
+
+    is_cnn = "CNN" in model_choice
+    return is_cnn, uploaded_file
+
+
+def render_kpi_strip(pred_digit: int, conf: float, is_cnn: bool):
+    """Render summary metrics strip."""
+    col1, col2, col3 = st.columns(3)
+    with col1:
+        with st.container(border=True):
+            st.metric("Dígito detectado", f"{pred_digit}")
+    with col2:
+        with st.container(border=True):
+            st.metric("Confianza", f"{conf:.1f}%")
+    with col3:
+        with st.container(border=True):
+            st.metric("Arquitectura activa", "CNN 2D" if is_cnn else "MLP Densa")
+
+
+def render_prediction_tab(annotated_img, pred_probs: np.ndarray):
+    """Render annotated detection alongside probability distribution."""
+    col_img, col_chart = st.columns([1.0, 1.4], gap="large")
+
+    with col_img:
+        with st.container(border=True):
+            st.subheader("Detección sobre imagen")
+            st.image(
+                cv2.cvtColor(annotated_img, cv2.COLOR_BGR2RGB),
+                use_container_width=True,
+            )
+
+    with col_chart:
+        with st.container(border=True):
+            st.subheader("Distribución de probabilidades (0 al 9)")
+            df_probs = pd.DataFrame({
+                "Dígito": [str(d) for d in range(10)],
+                "Probabilidad (%)": pred_probs * 100,
+            })
+            st.bar_chart(df_probs.set_index("Dígito"))
+
+            top3 = df_probs.sort_values("Probabilidad (%)", ascending=False).head(3)
+            top3["Probabilidad (%)"] = top3["Probabilidad (%)"].map(lambda v: f"{v:.2f}%")
+            st.caption("Top 3 predicciones")
+            st.dataframe(top3, hide_index=True, use_container_width=True)
+
+
+def render_opencv_tab(annotated_img, bin_img, canvas: np.ndarray, pred_digit: int):
+    """Render step-by-step OpenCV preprocessing pipeline."""
+    col1, col2, col3 = st.columns(3, gap="medium")
+
+    with col1:
+        with st.container(border=True):
+            st.subheader("1. Localización")
+            st.image(cv2.cvtColor(annotated_img, cv2.COLOR_BGR2RGB), use_container_width=True)
+            st.caption("Detección por componentes conectados y bounding box.")
+
+    with col2:
+        with st.container(border=True):
+            st.subheader("2. Binarización")
+            st.image(bin_img, use_container_width=True)
+            st.caption("Segmentación adaptativa según fondo claro u oscuro.")
+
+    with col3:
+        with st.container(border=True):
+            st.subheader("3. Entrada 28×28")
+            st.image(canvas, width=220)
+            st.caption(f"Escala 20×20 y centrado por centro de masa ({pred_digit}).")
+
+
+def render_cnn_tab(model, model_input: np.ndarray, is_cnn: bool):
+    """Render learned 3x3 filters and intermediate feature maps for Conv2D layers."""
+    if not is_cnn:
+        st.info("La inspección de filtros y mapas de características está disponible únicamente para la arquitectura CNN 2D.")
         return
 
-    with st.expander("Ver Filtros (Kernels) y Mapas de Características", expanded=True):
-        tab_filt, tab_c1, tab_c2 = st.tabs([
-            "Filtros Aprendidos (conv1)",
-            "Feature Maps - Capa 1 (32 mapas)",
-            "Feature Maps - Capa 2 (64 mapas)",
-        ])
+    conv_layers = [layer for layer in model.layers if isinstance(layer, keras.layers.Conv2D)]
+    if not conv_layers:
+        st.warning("No se encontraron capas Conv2D en el modelo cargado.")
+        return
 
-        with tab_filt:
-            wc1 = conv_layers[0].get_weights()[0]
-            fig_filt, axes = plt.subplots(4, 8, figsize=(8, 4))
-            for idx, ax in enumerate(axes.flat):
-                if idx < wc1.shape[-1]:
-                    ax.imshow(wc1[:, :, 0, idx], cmap="viridis")
-                ax.axis("off")
-            fig_filt.tight_layout()
-            st.pyplot(fig_filt)
-            plt.close(fig_filt)
+    tab_filt, tab_c1, tab_c2 = st.tabs([
+        "Filtros aprendidos (conv1)",
+        "Feature Maps · Capa 1 (32 mapas)",
+        "Feature Maps · Capa 2 (64 mapas)",
+    ])
 
-        with tab_c1:
-            model_c1 = keras.Model(inputs=model.inputs, outputs=conv_layers[0].output)
-            y_c1 = model_c1.predict(model_input, verbose=0)
-            st.caption(f"32 mapas de {y_c1.shape[1]}x{y_c1.shape[2]} píxeles")
-            fig_c1, axes = plt.subplots(4, 8, figsize=(10, 5))
-            for idx, ax in enumerate(axes.flat):
-                if idx < y_c1.shape[-1]:
-                    ax.imshow(y_c1[0, :, :, idx], cmap="gray")
-                ax.axis("off")
-            fig_c1.tight_layout()
-            st.pyplot(fig_c1)
-            plt.close(fig_c1)
+    with tab_filt:
+        wc1 = conv_layers[0].get_weights()[0]
+        fig_filt, axes = plt.subplots(4, 8, figsize=(8, 4))
+        for idx, ax in enumerate(axes.flat):
+            if idx < wc1.shape[-1]:
+                ax.imshow(wc1[:, :, 0, idx], cmap="viridis")
+            ax.axis("off")
+        fig_filt.tight_layout()
+        st.pyplot(fig_filt)
+        plt.close(fig_filt)
 
-        if len(conv_layers) > 1:
-            with tab_c2:
-                model_c2 = keras.Model(inputs=model.inputs, outputs=conv_layers[1].output)
-                y_c2 = model_c2.predict(model_input, verbose=0)
-                st.caption(f"64 mapas de {y_c2.shape[1]}x{y_c2.shape[2]} píxeles (tras MaxPooling)")
-                fig_c2, axes = plt.subplots(8, 8, figsize=(10, 10))
-                for idx, ax in enumerate(axes.flat):
-                    if idx < y_c2.shape[-1]:
-                        ax.imshow(y_c2[0, :, :, idx], cmap="gray")
-                    ax.axis("off")
-                fig_c2.tight_layout()
-                st.pyplot(fig_c2)
-                plt.close(fig_c2)
+    with tab_c1:
+        model_c1 = keras.Model(inputs=model.inputs, outputs=conv_layers[0].output)
+        y_c1 = model_c1.predict(model_input, verbose=0)
+        st.caption(f"32 mapas de {y_c1.shape[1]}×{y_c1.shape[2]} píxeles")
+        fig_c1, axes = plt.subplots(4, 8, figsize=(10, 5))
+        for idx, ax in enumerate(axes.flat):
+            if idx < y_c1.shape[-1]:
+                ax.imshow(y_c1[0, :, :, idx], cmap="gray")
+            ax.axis("off")
+        fig_c1.tight_layout()
+        st.pyplot(fig_c1)
+        plt.close(fig_c1)
+
+    with tab_c2:
+        if len(conv_layers) <= 1:
+            st.info("El modelo solo contiene una capa convolucional.")
+            return
+        model_c2 = keras.Model(inputs=model.inputs, outputs=conv_layers[1].output)
+        y_c2 = model_c2.predict(model_input, verbose=0)
+        st.caption(f"64 mapas de {y_c2.shape[1]}×{y_c2.shape[2]} píxeles (tras MaxPooling)")
+        fig_c2, axes = plt.subplots(8, 8, figsize=(10, 10))
+        for idx, ax in enumerate(axes.flat):
+            if idx < y_c2.shape[-1]:
+                ax.imshow(y_c2[0, :, :, idx], cmap="gray")
+            ax.axis("off")
+        fig_c2.tight_layout()
+        st.pyplot(fig_c2)
+        plt.close(fig_c2)
 
 
 def main():
-    st.title("Clasificador de Dígitos MNIST (Módulos 1 & 2)")
-    st.caption("Teoría de Aprendizaje de Máquinas (TAM) — Red Densa (MLP) vs Red Convolucional (CNN 2D)")
+    st.title("Clasificador de Dígitos MNIST")
+    st.caption("Teoría de Aprendizaje de Máquinas (TAM) · Comparación entre Red Densa (MLP) y Red Convolucional (CNN 2D)")
 
-    st.sidebar.header("Arquitectura del Modelo")
-    model_choice = st.sidebar.selectbox(
-        "Seleccionar Red:",
-        [
-            "Convolucional (CNN - 2 Conv [32, 64])",
-            "Densa (MLP - Capas Ocultas [64, 64])",
-        ],
-        index=0,
-    )
-    is_cnn = "CNN" in model_choice
+    is_cnn, uploaded_file = render_controls()
     model = load_keras_model(MODEL_CONV_PATH if is_cnn else MODEL_DENSE_PATH)
 
-    st.sidebar.header("Opciones de Entrada")
-    input_mode = st.sidebar.radio("Fuente de Imagen:", ["Subir Foto de Cuaderno", "Tomar Foto con Cámara"])
-    if input_mode == "Subir Foto de Cuaderno":
-        uploaded_file = st.sidebar.file_uploader("Elegí una imagen (JPG, PNG, WEBP)", type=["jpg", "jpeg", "png", "webp"])
-    else:
-        uploaded_file = st.sidebar.camera_input("Capturá el dígito con tu cámara")
-
     if uploaded_file is None:
-        st.info("Subí una foto o tomá una con la cámara desde la barra lateral para probar el modelo.")
+        st.info("Selecciona una imagen o captura un dígito con la cámara en el panel superior para ejecutar la clasificación.")
         return
 
     file_bytes = np.asarray(bytearray(uploaded_file.read()), dtype=np.uint8)
@@ -204,7 +286,7 @@ def main():
 
     digit_item, bin_img = preprocess_opencv_single_digit(cv_img)
     if digit_item is None:
-        st.warning("No se detectó un dígito claro. Probá con mayor contraste.")
+        st.warning("No se detectó un dígito claro. Intenta con una imagen de mayor contraste.")
         return
 
     canvas_float = digit_item["canvas"].astype(np.float32)
@@ -217,29 +299,32 @@ def main():
     annotated_img = cv_img.copy()
     x, y, w, h = digit_item["box"]
     cv2.rectangle(annotated_img, (x, y), (x + w, y + h), (0, 220, 0), 3)
-    cv2.putText(annotated_img, f"{pred_digit} ({conf:.1f}%)", (x, max(25, y - 10)),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 220, 0), 2)
+    cv2.putText(
+        annotated_img,
+        f"{pred_digit} ({conf:.1f}%)",
+        (x, max(25, y - 10)),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.9,
+        (0, 220, 0),
+        2,
+    )
 
-    col_m1, col_m2, col_m3 = st.columns(3)
-    col_m1.metric("Dígito Detectado", f"{pred_digit}")
-    col_m2.metric("Confianza", f"{conf:.1f}%")
-    col_m3.metric("Arquitectura Activa", "CNN 2D" if is_cnn else "MLP Densa")
+    render_kpi_strip(pred_digit, conf, is_cnn)
 
-    st.markdown("---")
-    col1, col2, col3 = st.columns([1.2, 1, 1])
-    col1.subheader("1. Detección Original")
-    col1.image(cv2.cvtColor(annotated_img, cv2.COLOR_BGR2RGB), use_container_width=True)
-    col2.subheader("2. Máscara OpenCV")
-    col2.image(bin_img, use_container_width=True, caption="Binarización")
-    col3.subheader("3. Entrada 28x28")
-    col3.image(digit_item["canvas"], width=220, caption=f"Centrado por masa ({pred_digit})")
+    tab_pred, tab_cv, tab_cnn = st.tabs([
+        "📊 Predicción y Probabilidades",
+        "🔬 Pipeline OpenCV",
+        "🧠 Inspección CNN",
+    ])
 
-    st.subheader("Distribución de Probabilidades (0 al 9)")
-    df_probs = pd.DataFrame({"Dígito": [str(d) for d in range(10)], "Probabilidad (%)": pred_probs * 100})
-    st.bar_chart(df_probs.set_index("Dígito"))
+    with tab_pred:
+        render_prediction_tab(annotated_img, pred_probs)
 
-    if is_cnn:
-        render_cnn_inspection(model, model_input)
+    with tab_cv:
+        render_opencv_tab(annotated_img, bin_img, digit_item["canvas"], pred_digit)
+
+    with tab_cnn:
+        render_cnn_tab(model, model_input, is_cnn)
 
 
 if __name__ == "__main__":
