@@ -1,0 +1,7 @@
+tensorflow
+keras
+streamlit
+opencv-python-headless
+matplotlib
+numpy
+pandas
