@@ -1,7 +1,7 @@
 """Streamlit application for MNIST classification (Dense MLP and 2D CNN) with OpenCV preprocessing."""
 
 from pathlib import Path
-import hashlib
+import json
 import os
 import sys
 import cv2
@@ -25,6 +25,7 @@ TS_MODEL_PATHS = {
 }
 RAG_DIR = BASE_DIR.parent / "agente_rag"
 DEFAULT_RAG_PDF = RAG_DIR / "Manual_Maestro_Circuitos_y_Dispositivos.pdf"
+GEMINI_KEY_CACHE_PATH = Path.home() / ".config" / "tam_rag" / "gemini_api_key.json"
 
 st.set_page_config(
     page_title="TAM · Clasificador MNIST",
@@ -456,8 +457,41 @@ def render_time_series_module():
         plt.close(fig)
 
 
+def _load_persisted_gemini_api_key() -> str:
+    """Load persisted Gemini API key from local user config if present."""
+    try:
+        if GEMINI_KEY_CACHE_PATH.exists():
+            data = json.loads(GEMINI_KEY_CACHE_PATH.read_text(encoding="utf-8"))
+            return str(data.get("api_key", "")).strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _save_persisted_gemini_api_key(api_key: str) -> None:
+    """Persist Gemini API key locally so it is not requested again until it expires."""
+    try:
+        GEMINI_KEY_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        GEMINI_KEY_CACHE_PATH.write_text(
+            json.dumps({"api_key": api_key.strip()}),
+            encoding="utf-8",
+        )
+        os.chmod(GEMINI_KEY_CACHE_PATH, 0o600)
+    except Exception:
+        pass
+
+
+def _clear_persisted_gemini_api_key() -> None:
+    """Remove persisted Gemini API key when it becomes invalid or expires."""
+    try:
+        if GEMINI_KEY_CACHE_PATH.exists():
+            GEMINI_KEY_CACHE_PATH.unlink()
+    except Exception:
+        pass
+
+
 def _resolve_gemini_api_key() -> str:
-    """Resolve Gemini API key from Streamlit secrets, env vars, or sidebar/input."""
+    """Resolve Gemini API key from Streamlit secrets, env vars, or local persisted cache."""
     for key_name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
         try:
             val = st.secrets.get(key_name, "")
@@ -467,7 +501,7 @@ def _resolve_gemini_api_key() -> str:
             pass
         if os.getenv(key_name):
             return os.getenv(key_name, "").strip()
-    return ""
+    return _load_persisted_gemini_api_key()
 
 
 def _is_api_key_error(exc: Exception) -> bool:
@@ -489,9 +523,11 @@ def _is_api_key_error(exc: Exception) -> bool:
 
 
 def render_rag_module():
-    """Render Module 5: RAG Agent over RETIE or uploaded PDF with domain guardrail."""
-    st.title("Agente RAG: Consulta Inteligente de Documentos PDF")
-    st.caption("Teoría de Aprendizaje de Máquinas (TAM) · ChromaDB + PyPDFLoader + Arnés de Dominio")
+    """Render Module 5: RAG Agent strictly for Circuits and Devices."""
+    st.title("Agente RAG: Circuitos y Dispositivos Electrónicos")
+    st.caption(
+        "Teoría de Aprendizaje de Máquinas (TAM) · LangChain AgentExecutor + ChromaDB + Arnés de Dominio"
+    )
 
     if str(RAG_DIR) not in sys.path:
         sys.path.insert(0, str(RAG_DIR))
@@ -506,22 +542,22 @@ def render_rag_module():
         return
 
     with st.container(border=True):
-        col_mode, col_pdf = st.columns(2)
+        col_mode, col_doc = st.columns(2)
         with col_mode:
             backend_mode = st.radio(
                 "Motor del agente",
                 ["Online (Google Gemini)", "Local (Ollama)"],
                 horizontal=True,
             )
-        with col_pdf:
-            pdf_source = st.radio(
-                "Documento PDF",
-                ["Manual de Circuitos y Dispositivos (por defecto)", "Subir otro PDF"],
-                horizontal=True,
+        with col_doc:
+            st.markdown("**Base de conocimiento fija**")
+            st.caption(
+                "Manual Maestro de Circuitos y Dispositivos "
+                "(solo responde sobre circuitos eléctricos y dispositivos electrónicos)."
             )
 
     api_key = None
-    ollama_model = "llama3.2:1b"
+    ollama_model = "llama3.2:3b"
     ollama_embed = "nomic-embed-text"
 
     if backend_mode == "Online (Google Gemini)":
@@ -532,83 +568,78 @@ def render_rag_module():
     show_key_prompt = (backend_mode == "Online (Google Gemini)") and (
         not api_key or st.session_state.get("gemini_key_invalid", False)
     )
-    show_config_box = (
-        show_key_prompt
-        or backend_mode != "Online (Google Gemini)"
-        or pdf_source != "Manual de Circuitos y Dispositivos (por defecto)"
-    )
-
-    pdf_bytes = None
-    doc_description = (
-        "Circuitos Eléctricos y Dispositivos Electrónicos "
-        "(Ley de Ohm, Kirchhoff, Thévenin, circuitos RC/RL/RLC, diodos y transistores)"
-    )
+    show_config_box = show_key_prompt or (backend_mode != "Online (Google Gemini)")
 
     if show_config_box:
         with st.container(border=True):
             if show_key_prompt:
                 if st.session_state.get("gemini_key_error"):
-                    st.error(f"La API Key dejó de funcionar o es inválida: {st.session_state.gemini_key_error}")
+                    st.error(f"La API Key dejó de funcionar o venció: {st.session_state.gemini_key_error}")
                 entered_key = st.text_input(
                     "Google Gemini API Key",
                     type="password",
                     placeholder="Pega tu API Key de Google AI Studio y presiona Enter...",
                 )
                 if entered_key and entered_key.strip():
-                    st.session_state.gemini_api_key = entered_key.strip()
+                    clean_key = entered_key.strip()
+                    st.session_state.gemini_api_key = clean_key
                     st.session_state.gemini_key_invalid = False
                     st.session_state.gemini_key_error = ""
                     st.session_state.rag_signature = None
-                    api_key = st.session_state.gemini_api_key
+                    _save_persisted_gemini_api_key(clean_key)
+                    api_key = clean_key
                 else:
-                    st.info("Ingresa tu API Key de Gemini para activar el agente.")
+                    st.info("Ingresa tu API Key de Gemini una sola vez para activar el agente.")
                     return
             elif backend_mode != "Online (Google Gemini)":
+                available_ollama = ["llama3.2:3b", "llama3.2:1b", "qwen2.5:1.5b", "deepseek-r1:1.5b"]
+                try:
+                    import ollama as _ollama_pkg
+
+                    listed = [
+                        m.model for m in _ollama_pkg.list().models
+                        if "embed" not in m.model
+                    ]
+                    if listed:
+                        available_ollama = listed
+                except Exception:
+                    pass
+
                 col_ol1, col_ol2 = st.columns(2)
                 with col_ol1:
-                    ollama_model = st.text_input("Modelo LLM (Ollama)", value="llama3.2:1b")
+                    ollama_model = st.selectbox("Modelo LLM (Ollama)", available_ollama, index=0)
                 with col_ol2:
                     ollama_embed = st.text_input("Modelo Embeddings (Ollama)", value="nomic-embed-text")
                 st.caption("Requiere Ollama corriendo localmente (`ollama serve`).")
 
-            if pdf_source == "Manual de Circuitos y Dispositivos (por defecto)":
-                if not DEFAULT_RAG_PDF.exists():
-                    st.error(f"No se encontró el PDF por defecto en: {DEFAULT_RAG_PDF}")
-                    return
-                signature = f"default|{DEFAULT_RAG_PDF}|{backend_mode}|{ollama_embed}"
-            else:
-                uploaded_pdf = st.file_uploader("Subir archivo PDF", type=["pdf"])
-                doc_description = st.text_input(
-                    "Descripción breve del PDF",
-                    placeholder="Ej: Apuntes de álgebra lineal o manual de laboratorio",
-                )
-                if not uploaded_pdf or not doc_description.strip():
-                    st.info("Sube un PDF y escribe una breve descripción del tema para indexarlo.")
-                    return
-                pdf_bytes = uploaded_pdf.getvalue()
-                pdf_hash = hashlib.md5(pdf_bytes).hexdigest()
-                signature = f"upload|{pdf_hash}|{backend_mode}|{ollama_embed}"
-    else:
-        if not DEFAULT_RAG_PDF.exists():
-            st.error(f"No se encontró el PDF por defecto en: {DEFAULT_RAG_PDF}")
-            return
-        signature = f"default|{DEFAULT_RAG_PDF}|{backend_mode}|{ollama_embed}"
+    if not DEFAULT_RAG_PDF.exists():
+        st.error(f"No se encontró el manual en: {DEFAULT_RAG_PDF}")
+        return
+    signature = f"circuits_devices|{DEFAULT_RAG_PDF}|{backend_mode}|{ollama_embed}"
 
     try:
         embeddings, llm = load_rag_backend(backend_mode, api_key, ollama_model, ollama_embed)
         if st.session_state.get("rag_signature") != signature:
-            with st.spinner("Indexando PDF en ChromaDB..."):
+            with st.spinner("Indexando Manual de Circuitos y Dispositivos en ChromaDB..."):
                 st.session_state.rag_vectorstore = build_vectorstore(
-                    pdf_bytes=pdf_bytes,
-                    pdf_path=DEFAULT_RAG_PDF if pdf_bytes is None else None,
+                    pdf_path=DEFAULT_RAG_PDF,
                     embeddings=embeddings,
                 )
                 st.session_state.rag_signature = signature
-                st.session_state.rag_messages = []
+                st.session_state.rag_messages = [
+                    {
+                        "role": "assistant",
+                        "content": (
+                            "¡Hola! Soy tu asistente RAG especializado exclusivamente en "
+                            "**Circuitos y Dispositivos**. ¿Qué deseas consultar del manual?"
+                        ),
+                    }
+                ]
             if show_key_prompt:
                 st.rerun()
     except Exception as exc:
         if backend_mode == "Online (Google Gemini)" and _is_api_key_error(exc):
+            _clear_persisted_gemini_api_key()
             st.session_state.gemini_api_key = ""
             st.session_state.gemini_key_invalid = True
             st.session_state.gemini_key_error = str(exc)
@@ -617,27 +648,38 @@ def render_rag_module():
         return
 
     if "rag_messages" not in st.session_state:
-        st.session_state.rag_messages = []
+        st.session_state.rag_messages = [
+            {
+                "role": "assistant",
+                "content": (
+                    "¡Hola! Soy tu asistente RAG especializado exclusivamente en "
+                    "**Circuitos y Dispositivos**. ¿Qué deseas consultar del manual?"
+                ),
+            }
+        ]
 
     for msg in st.session_state.rag_messages:
         with st.chat_message(msg["role"]):
             st.markdown(msg["content"])
 
-    query = st.chat_input("Escribe tu pregunta sobre el documento...")
+    query = st.chat_input("Escribe tu pregunta sobre Circuitos y Dispositivos...")
     if query:
         st.session_state.rag_messages.append({"role": "user", "content": query})
         with st.chat_message("user"):
             st.markdown(query)
 
         with st.chat_message("assistant"):
-            with st.spinner("Consultando el documento..."):
+            with st.spinner("Consultando el manual..."):
                 try:
-                    res = arnes(query, st.session_state.rag_vectorstore, llm, doc_description)
+                    res = arnes(query, st.session_state.rag_vectorstore, llm)
                     reply = res["answer"]
                     if res["pages"]:
                         reply += f"\n\n*Páginas consultadas: {', '.join(res['pages'])}*"
+                    elif res.get("blocked"):
+                        reply += "\n\n*Consulta filtrada por el arnés de dominio (solo Circuitos y Dispositivos).*"
                 except Exception as exc:
                     if backend_mode == "Online (Google Gemini)" and _is_api_key_error(exc):
+                        _clear_persisted_gemini_api_key()
                         st.session_state.gemini_api_key = ""
                         st.session_state.gemini_key_invalid = True
                         st.session_state.gemini_key_error = str(exc)

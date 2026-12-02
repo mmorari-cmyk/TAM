@@ -7,6 +7,7 @@ numpy
 pandas
 pypdf
 chromadb
+langchain-core
 langchain-community
 langchain-chroma
 langchain-text-splitters
