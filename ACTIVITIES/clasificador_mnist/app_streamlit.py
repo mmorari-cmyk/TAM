@@ -387,7 +387,10 @@ def render_time_series_module():
     metrics_rows = []
     one_step_preds = {}
     recursive_preds = {}
-    ultima_ventana = x_test_ts[-1].copy()
+
+    start_rec = len(y_seq) - w - pasos_futuros
+    ultima_ventana = y_seq[start_rec : start_rec + w].copy()
+    futuro_real = y_seq[start_rec + w : start_rec + w + pasos_futuros].copy()
 
     for name in selected_models:
         try:
@@ -399,10 +402,18 @@ def render_time_series_module():
         x_in = x_test_ts if name == "DNN" else x_test_ts_3d
         preds = model.predict(x_in, verbose=0).flatten()
         one_step_preds[name] = preds
-        recursive_preds[name] = recursive_forecast_ts(name, model, ultima_ventana, pasos_futuros)
+        rec_preds = recursive_forecast_ts(name, model, ultima_ventana, pasos_futuros)
+        recursive_preds[name] = rec_preds
+
         mse = float(np.mean((y_test_ts - preds) ** 2))
         mae = float(np.mean(np.abs(y_test_ts - preds)))
-        metrics_rows.append({"Modelo": name, "MSE (Test)": f"{mse:.6f}", "MAE (Test)": f"{mae:.6f}"})
+        mae_rec = float(np.mean(np.abs(futuro_real - rec_preds)))
+        metrics_rows.append({
+            "Modelo": name,
+            "MSE (1 paso)": f"{mse:.6f}",
+            "MAE (1 paso)": f"{mae:.6f}",
+            f"MAE recursivo ({pasos_futuros} pasos)": f"{mae_rec:.6f}",
+        })
 
     with st.container(border=True):
         st.subheader("Métricas en conjunto de prueba")
@@ -412,10 +423,11 @@ def render_time_series_module():
         st.subheader("Predicción paso a paso vs. predicción recursiva")
         fig, axes = plt.subplots(1, 2, figsize=(14, 5))
 
-        axes[0].plot(t_test, y_test_ts, label="Real (Test)", color="#111111", linewidth=2)
+        zoom = min(60, len(t_test))
+        axes[0].plot(t_test[-zoom:], y_test_ts[-zoom:], label="Real (Test)", color="#111111", linewidth=2.2)
         for name, preds in one_step_preds.items():
-            axes[0].plot(t_test, preds, label=name, alpha=0.85)
-        axes[0].set_title("1. Predicción paso a paso (One-step-ahead)")
+            axes[0].plot(t_test[-zoom:], preds[-zoom:], label=name, alpha=0.85, linewidth=1.6)
+        axes[0].set_title(f"1. Predicción paso a paso (últimos {zoom} puntos)")
         axes[0].set_xlabel("Tiempo")
         axes[0].set_ylabel("Amplitud")
         axes[0].grid(True, alpha=0.3)
@@ -423,10 +435,12 @@ def render_time_series_module():
 
         idx_win = np.arange(0, w)
         idx_fut = np.arange(w, w + pasos_futuros)
-        axes[1].plot(idx_win, ultima_ventana, label="Última ventana (100 pts)", color="#111111", linewidth=2)
+        axes[1].plot(idx_win, ultima_ventana, label="Ventana entrada (100 pts)", color="#555555", linewidth=1.8)
+        axes[1].plot(idx_fut, futuro_real, label="Real futuro", color="#111111", linewidth=2.2)
         for name, preds in recursive_preds.items():
-            axes[1].plot(idx_fut, preds, linestyle="--", label=f"{name} (recursiva)")
-        axes[1].set_title(f"2. Predicción recursiva ({pasos_futuros} pasos)")
+            axes[1].plot(idx_fut, preds, linestyle="--", label=f"{name} (recursiva)", linewidth=1.6)
+        axes[1].axvline(w, color="#888888", linestyle=":", linewidth=1.2)
+        axes[1].set_title(f"2. Predicción recursiva ({pasos_futuros} pasos vs. real)")
         axes[1].set_xlabel("Pasos en la ventana")
         axes[1].set_ylabel("Amplitud")
         axes[1].grid(True, alpha=0.3)
