@@ -1,15 +1,9 @@
-# Clasificador MNIST — TAM
+# STREAMLIT FINAL— TAM
 
-App en **Streamlit** para clasificar dígitos (`0–9`) usando **OpenCV** y **Keras / TensorFlow**.
+App en **Streamlit** con 5 modulos: DENSAS, CNN2D, REGRESION,SERIES DE TIEMPO Y AGENTES **.
 
 - **Demo en vivo:** [Abrir en Streamlit](https://y4lkprdikorh6qsqxutdo6.streamlit.app/)
-- **Modelos:** Red Densa MLP (`mnist_model.keras`, `55,050` params) y CNN 2D (`mnist_model_conv.keras`, `50,186` params).
 
-## Archivos
-
-- `app_streamlit.py`: Interfaz Streamlit y preprocesamiento OpenCV.
-- `train_mnist.py`: Entrenamiento y evaluación.
-- `requirements.txt`: Dependencias.
 
 ## Ejecución y despliegue
 
