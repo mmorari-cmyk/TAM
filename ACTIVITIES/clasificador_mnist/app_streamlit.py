@@ -24,7 +24,7 @@ TS_MODEL_PATHS = {
     "GRU": TS_DIR / "model_ts_gru.keras",
 }
 RAG_DIR = BASE_DIR.parent / "agente_rag"
-DEFAULT_RAG_PDF = BASE_DIR.parent.parent / "TEMAS y CODIGOS" / "2._Libro_1___Disposiciones_Generales.pdf"
+DEFAULT_RAG_PDF = RAG_DIR / "Manual_Maestro_Circuitos_y_Dispositivos.pdf"
 
 st.set_page_config(
     page_title="TAM · Clasificador MNIST",
@@ -494,7 +494,7 @@ def render_rag_module():
         with col_pdf:
             pdf_source = st.radio(
                 "Documento PDF",
-                ["RETIE · Libro 1 (por defecto)", "Subir otro PDF"],
+                ["Manual de Circuitos y Dispositivos (por defecto)", "Subir otro PDF"],
                 horizontal=True,
             )
 
@@ -522,9 +522,12 @@ def render_rag_module():
             st.caption("Requiere Ollama corriendo localmente (`ollama serve`).")
 
         pdf_bytes = None
-        doc_description = "RETIE Libro 1 - Disposiciones Generales de instalaciones eléctricas en Colombia"
+        doc_description = (
+            "Circuitos Eléctricos y Dispositivos Electrónicos "
+            "(Ley de Ohm, Kirchhoff, Thévenin, circuitos RC/RL/RLC, diodos y transistores)"
+        )
 
-        if pdf_source == "RETIE · Libro 1 (por defecto)":
+        if pdf_source == "Manual de Circuitos y Dispositivos (por defecto)":
             if not DEFAULT_RAG_PDF.exists():
                 st.error(f"No se encontró el PDF por defecto en: {DEFAULT_RAG_PDF}")
                 return
