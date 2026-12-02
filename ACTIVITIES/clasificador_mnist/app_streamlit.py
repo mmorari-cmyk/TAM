@@ -470,6 +470,24 @@ def _resolve_gemini_api_key() -> str:
     return ""
 
 
+def _is_api_key_error(exc: Exception) -> bool:
+    """Return True when an exception indicates an invalid, expired, or exhausted API key."""
+    msg = str(exc).lower()
+    markers = (
+        "api_key_invalid",
+        "api key",
+        "unauthenticated",
+        "permission_denied",
+        "resource_exhausted",
+        "quota",
+        "expired",
+        "401",
+        "403",
+        "429",
+    )
+    return any(marker in msg for marker in markers)
+
+
 def render_rag_module():
     """Render Module 5: RAG Agent over RETIE or uploaded PDF with domain guardrail."""
     st.title("Agente RAG: Consulta Inteligente de Documentos PDF")
@@ -506,48 +524,75 @@ def render_rag_module():
     ollama_model = "llama3.2:1b"
     ollama_embed = "nomic-embed-text"
 
-    with st.container(border=True):
-        if backend_mode == "Online (Google Gemini)":
-            saved_key = _resolve_gemini_api_key()
-            api_key = saved_key or st.text_input(
-                "Google Gemini API Key",
-                type="password",
-                placeholder="Pega tu API Key de Google AI Studio...",
-            )
-            if not api_key:
-                st.info("Ingresa tu API Key de Gemini (o configúrala en `st.secrets`) para activar el agente.")
-                return
-        else:
-            col_ol1, col_ol2 = st.columns(2)
-            with col_ol1:
-                ollama_model = st.text_input("Modelo LLM (Ollama)", value="llama3.2:1b")
-            with col_ol2:
-                ollama_embed = st.text_input("Modelo Embeddings (Ollama)", value="nomic-embed-text")
-            st.caption("Requiere Ollama corriendo localmente (`ollama serve`).")
+    if backend_mode == "Online (Google Gemini)":
+        if "gemini_api_key" not in st.session_state and not st.session_state.get("gemini_key_invalid"):
+            st.session_state.gemini_api_key = _resolve_gemini_api_key()
+        api_key = st.session_state.get("gemini_api_key", "")
 
-        pdf_bytes = None
-        doc_description = (
-            "Circuitos Eléctricos y Dispositivos Electrónicos "
-            "(Ley de Ohm, Kirchhoff, Thévenin, circuitos RC/RL/RLC, diodos y transistores)"
-        )
+    show_key_prompt = (backend_mode == "Online (Google Gemini)") and (
+        not api_key or st.session_state.get("gemini_key_invalid", False)
+    )
+    show_config_box = (
+        show_key_prompt
+        or backend_mode != "Online (Google Gemini)"
+        or pdf_source != "Manual de Circuitos y Dispositivos (por defecto)"
+    )
 
-        if pdf_source == "Manual de Circuitos y Dispositivos (por defecto)":
-            if not DEFAULT_RAG_PDF.exists():
-                st.error(f"No se encontró el PDF por defecto en: {DEFAULT_RAG_PDF}")
-                return
-            signature = f"default|{DEFAULT_RAG_PDF}|{backend_mode}|{ollama_embed}"
-        else:
-            uploaded_pdf = st.file_uploader("Subir archivo PDF", type=["pdf"])
-            doc_description = st.text_input(
-                "Descripción breve del PDF",
-                placeholder="Ej: Apuntes de álgebra lineal o manual de laboratorio",
-            )
-            if not uploaded_pdf or not doc_description.strip():
-                st.info("Sube un PDF y escribe una breve descripción del tema para indexarlo.")
-                return
-            pdf_bytes = uploaded_pdf.getvalue()
-            pdf_hash = hashlib.md5(pdf_bytes).hexdigest()
-            signature = f"upload|{pdf_hash}|{backend_mode}|{ollama_embed}"
+    pdf_bytes = None
+    doc_description = (
+        "Circuitos Eléctricos y Dispositivos Electrónicos "
+        "(Ley de Ohm, Kirchhoff, Thévenin, circuitos RC/RL/RLC, diodos y transistores)"
+    )
+
+    if show_config_box:
+        with st.container(border=True):
+            if show_key_prompt:
+                if st.session_state.get("gemini_key_error"):
+                    st.error(f"La API Key dejó de funcionar o es inválida: {st.session_state.gemini_key_error}")
+                entered_key = st.text_input(
+                    "Google Gemini API Key",
+                    type="password",
+                    placeholder="Pega tu API Key de Google AI Studio y presiona Enter...",
+                )
+                if entered_key and entered_key.strip():
+                    st.session_state.gemini_api_key = entered_key.strip()
+                    st.session_state.gemini_key_invalid = False
+                    st.session_state.gemini_key_error = ""
+                    st.session_state.rag_signature = None
+                    api_key = st.session_state.gemini_api_key
+                else:
+                    st.info("Ingresa tu API Key de Gemini para activar el agente.")
+                    return
+            elif backend_mode != "Online (Google Gemini)":
+                col_ol1, col_ol2 = st.columns(2)
+                with col_ol1:
+                    ollama_model = st.text_input("Modelo LLM (Ollama)", value="llama3.2:1b")
+                with col_ol2:
+                    ollama_embed = st.text_input("Modelo Embeddings (Ollama)", value="nomic-embed-text")
+                st.caption("Requiere Ollama corriendo localmente (`ollama serve`).")
+
+            if pdf_source == "Manual de Circuitos y Dispositivos (por defecto)":
+                if not DEFAULT_RAG_PDF.exists():
+                    st.error(f"No se encontró el PDF por defecto en: {DEFAULT_RAG_PDF}")
+                    return
+                signature = f"default|{DEFAULT_RAG_PDF}|{backend_mode}|{ollama_embed}"
+            else:
+                uploaded_pdf = st.file_uploader("Subir archivo PDF", type=["pdf"])
+                doc_description = st.text_input(
+                    "Descripción breve del PDF",
+                    placeholder="Ej: Apuntes de álgebra lineal o manual de laboratorio",
+                )
+                if not uploaded_pdf or not doc_description.strip():
+                    st.info("Sube un PDF y escribe una breve descripción del tema para indexarlo.")
+                    return
+                pdf_bytes = uploaded_pdf.getvalue()
+                pdf_hash = hashlib.md5(pdf_bytes).hexdigest()
+                signature = f"upload|{pdf_hash}|{backend_mode}|{ollama_embed}"
+    else:
+        if not DEFAULT_RAG_PDF.exists():
+            st.error(f"No se encontró el PDF por defecto en: {DEFAULT_RAG_PDF}")
+            return
+        signature = f"default|{DEFAULT_RAG_PDF}|{backend_mode}|{ollama_embed}"
 
     try:
         embeddings, llm = load_rag_backend(backend_mode, api_key, ollama_model, ollama_embed)
@@ -560,7 +605,14 @@ def render_rag_module():
                 )
                 st.session_state.rag_signature = signature
                 st.session_state.rag_messages = []
+            if show_key_prompt:
+                st.rerun()
     except Exception as exc:
+        if backend_mode == "Online (Google Gemini)" and _is_api_key_error(exc):
+            st.session_state.gemini_api_key = ""
+            st.session_state.gemini_key_invalid = True
+            st.session_state.gemini_key_error = str(exc)
+            st.rerun()
         st.error(f"Error al inicializar el agente RAG: {exc}")
         return
 
@@ -585,6 +637,11 @@ def render_rag_module():
                     if res["pages"]:
                         reply += f"\n\n*Páginas consultadas: {', '.join(res['pages'])}*"
                 except Exception as exc:
+                    if backend_mode == "Online (Google Gemini)" and _is_api_key_error(exc):
+                        st.session_state.gemini_api_key = ""
+                        st.session_state.gemini_key_invalid = True
+                        st.session_state.gemini_key_error = str(exc)
+                        st.rerun()
                     reply = f"Error al consultar el agente: {exc}"
                 st.markdown(reply)
         st.session_state.rag_messages.append({"role": "assistant", "content": reply})
