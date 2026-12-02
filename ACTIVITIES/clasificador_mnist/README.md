@@ -2,12 +2,11 @@
 
 Aplicación web en **Streamlit** con 5 módulos (**DENSAS, CNN 2D, REGRESIÓN, SERIES DE TIEMPO y AGENTES**) y cuaderno unificado (`TAM_Proyecto_Unificado.ipynb`) para **Teoría de Aprendizaje de Máquinas (TAM)**.
 
-[![Open in Streamlit](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://y4lkprdikorh6qsqxutdo6.streamlit.app/)
 
-- **Demo en vivo (este repositorio):** [Abrir en Streamlit](https://y4lkprdikorh6qsqxutdo6.streamlit.app/)
-- **Enlace Streamlit del compañero de grupo (Jair Telpiz):** Ver [STREAMLIT_JAIR.md](STREAMLIT_JAIR.md)
+📌 Toda la información y código fuente están disponibles en [`clasificador_mnist`](./clasificador_mnist) y la visualización en Streamlit:
+👉 [Abrir aplicación en Streamlit](https://y4lkprdikorh6qsqxutdo6.streamlit.app/)
 
----
+
 
 ## Integrantes del Grupo
 
