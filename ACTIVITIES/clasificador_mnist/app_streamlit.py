@@ -12,7 +12,7 @@ import streamlit as st
 BASE_DIR = Path(__file__).resolve().parent
 MODEL_DENSE_PATH = BASE_DIR / "mnist_model.keras"
 MODEL_CONV_PATH = BASE_DIR / "mnist_model_conv.keras"
-MODEL_COS_PATH = BASE_DIR / "modelo_coseno_regresion.keras"
+MODEL_COS_PATH = BASE_DIR.parent / "regresion_no_lineal" / "modelo_coseno_regresion.keras"
 
 st.set_page_config(
     page_title="TAM · Clasificador MNIST",
