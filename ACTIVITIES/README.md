@@ -33,5 +33,3 @@ Este documento enlaza la aplicación desplegada en **Streamlit Community Cloud**
 
 ---
 
-📌 Toda la información y código fuente están disponibles en [`clasificador_mnist`](./clasificador_mnist) y la visualización en Streamlit:
-👉 [Abrir aplicación en Streamlit](https://y4lkprdikorh6qsqxutdo6.streamlit.app/)
