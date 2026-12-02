@@ -13,6 +13,13 @@ BASE_DIR = Path(__file__).resolve().parent
 MODEL_DENSE_PATH = BASE_DIR / "mnist_model.keras"
 MODEL_CONV_PATH = BASE_DIR / "mnist_model_conv.keras"
 MODEL_COS_PATH = BASE_DIR.parent / "regresion_no_lineal" / "modelo_coseno_regresion.keras"
+TS_DIR = BASE_DIR.parent / "series_de_tiempo"
+TS_MODEL_PATHS = {
+    "DNN": TS_DIR / "model_ts_dnn.keras",
+    "RNN": TS_DIR / "model_ts_rnn.keras",
+    "LSTM": TS_DIR / "model_ts_lstm.keras",
+    "GRU": TS_DIR / "model_ts_gru.keras",
+}
 
 st.set_page_config(
     page_title="TAM · Clasificador MNIST",
@@ -322,6 +329,114 @@ def render_cosine_regression_module():
         plt.close(fig)
 
 
+def recursive_forecast_ts(model_name: str, keras_model, initial_window: np.ndarray, steps: int) -> np.ndarray:
+    """Predict future steps autoregressively by shifting the window with each prediction."""
+    w = len(initial_window)
+    ventana = initial_window.copy()
+    preds = []
+    for _ in range(steps):
+        x_in = ventana.reshape(1, w) if model_name == "DNN" else ventana.reshape(1, w, 1)
+        pred = float(keras_model.predict(x_in, verbose=0)[0, 0])
+        preds.append(pred)
+        ventana = np.append(ventana[1:], pred)
+    return np.array(preds)
+
+
+def render_time_series_module():
+    """Render time series comparison module (DNN, SimpleRNN, LSTM, GRU)."""
+    st.title("Series de Tiempo: Comparación DNN, RNN, LSTM y GRU")
+    st.caption("Teoría de Aprendizaje de Máquinas (TAM) · Tendencia + Estacionalidad + Ruido (w=100, p=20)")
+
+    with st.container(border=True):
+        col_m, col_s = st.columns([1.6, 1.0])
+        with col_m:
+            selected_models = st.multiselect(
+                "Modelos a comparar",
+                list(TS_MODEL_PATHS.keys()),
+                default=list(TS_MODEL_PATHS.keys()),
+            )
+        with col_s:
+            pasos_futuros = st.slider(
+                "Pasos futuros (predicción recursiva)",
+                min_value=10,
+                max_value=100,
+                value=50,
+                step=10,
+            )
+
+    if not selected_models:
+        st.info("Selecciona al menos un modelo para visualizar la comparación.")
+        return
+
+    rng = np.random.default_rng(42)
+    t_seq = np.arange(0, 40, 0.01)
+    y_seq = (
+        0.02 * t_seq
+        + np.sin(2 * np.pi * 0.5 * t_seq)
+        + 0.5 * np.cos(2 * np.pi * 1.2 * t_seq)
+        + rng.normal(0, 0.1, size=t_seq.shape)
+    )
+
+    w, p = 100, 20
+    limite_seq = len(y_seq) - w - p - 1
+    x_test_ts = np.array([y_seq[i + p : i + p + w] for i in range(0, limite_seq, p)])
+    y_test_ts = np.array([y_seq[i + w + p] for i in range(0, limite_seq, p)])
+    x_test_ts_3d = np.expand_dims(x_test_ts, axis=-1)
+    t_test = t_seq[w + p : w + p + len(x_test_ts) * p : p]
+
+    metrics_rows = []
+    one_step_preds = {}
+    recursive_preds = {}
+    ultima_ventana = x_test_ts[-1].copy()
+
+    for name in selected_models:
+        try:
+            model = load_keras_model(TS_MODEL_PATHS[name])
+        except FileNotFoundError as exc:
+            st.error(f"No se encontró el modelo {name}: {exc}")
+            return
+
+        x_in = x_test_ts if name == "DNN" else x_test_ts_3d
+        preds = model.predict(x_in, verbose=0).flatten()
+        one_step_preds[name] = preds
+        recursive_preds[name] = recursive_forecast_ts(name, model, ultima_ventana, pasos_futuros)
+        mse = float(np.mean((y_test_ts - preds) ** 2))
+        mae = float(np.mean(np.abs(y_test_ts - preds)))
+        metrics_rows.append({"Modelo": name, "MSE (Test)": f"{mse:.6f}", "MAE (Test)": f"{mae:.6f}"})
+
+    with st.container(border=True):
+        st.subheader("Métricas en conjunto de prueba")
+        st.dataframe(pd.DataFrame(metrics_rows), hide_index=True, use_container_width=True)
+
+    with st.container(border=True):
+        st.subheader("Predicción paso a paso vs. predicción recursiva")
+        fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+
+        axes[0].plot(t_test, y_test_ts, label="Real (Test)", color="#111111", linewidth=2)
+        for name, preds in one_step_preds.items():
+            axes[0].plot(t_test, preds, label=name, alpha=0.85)
+        axes[0].set_title("1. Predicción paso a paso (One-step-ahead)")
+        axes[0].set_xlabel("Tiempo")
+        axes[0].set_ylabel("Amplitud")
+        axes[0].grid(True, alpha=0.3)
+        axes[0].legend()
+
+        idx_win = np.arange(0, w)
+        idx_fut = np.arange(w, w + pasos_futuros)
+        axes[1].plot(idx_win, ultima_ventana, label="Última ventana (100 pts)", color="#111111", linewidth=2)
+        for name, preds in recursive_preds.items():
+            axes[1].plot(idx_fut, preds, linestyle="--", label=f"{name} (recursiva)")
+        axes[1].set_title(f"2. Predicción recursiva ({pasos_futuros} pasos)")
+        axes[1].set_xlabel("Pasos en la ventana")
+        axes[1].set_ylabel("Amplitud")
+        axes[1].grid(True, alpha=0.3)
+        axes[1].legend()
+
+        fig.tight_layout()
+        st.pyplot(fig)
+        plt.close(fig)
+
+
 def main():
     with st.container(border=True):
         module = st.radio(
@@ -329,12 +444,16 @@ def main():
             [
                 "Módulos 1 y 2 · Clasificador MNIST",
                 "Módulo 3 · Regresión No Lineal (Coseno)",
+                "Módulo 4 · Series de Tiempo (RNN / LSTM / GRU)",
             ],
             horizontal=True,
         )
 
     if module == "Módulo 3 · Regresión No Lineal (Coseno)":
         render_cosine_regression_module()
+        return
+    if module == "Módulo 4 · Series de Tiempo (RNN / LSTM / GRU)":
+        render_time_series_module()
         return
 
     st.title("Clasificador de Dígitos MNIST")
