@@ -1,6 +1,9 @@
 """Streamlit application for MNIST classification (Dense MLP and 2D CNN) with OpenCV preprocessing."""
 
 from pathlib import Path
+import hashlib
+import os
+import sys
 import cv2
 import keras
 import matplotlib.pyplot as plt
@@ -20,6 +23,8 @@ TS_MODEL_PATHS = {
     "LSTM": TS_DIR / "model_ts_lstm.keras",
     "GRU": TS_DIR / "model_ts_gru.keras",
 }
+RAG_DIR = BASE_DIR.parent / "agente_rag"
+DEFAULT_RAG_PDF = BASE_DIR.parent.parent / "TEMAS y CODIGOS" / "2._Libro_1___Disposiciones_Generales.pdf"
 
 st.set_page_config(
     page_title="TAM · Clasificador MNIST",
@@ -451,6 +456,133 @@ def render_time_series_module():
         plt.close(fig)
 
 
+def _resolve_gemini_api_key() -> str:
+    """Resolve Gemini API key from Streamlit secrets, env vars, or sidebar/input."""
+    for key_name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        try:
+            val = st.secrets.get(key_name, "")
+            if val:
+                return str(val).strip()
+        except Exception:
+            pass
+        if os.getenv(key_name):
+            return os.getenv(key_name, "").strip()
+    return ""
+
+
+def render_rag_module():
+    """Render Module 5: RAG Agent over RETIE or uploaded PDF with domain guardrail."""
+    st.title("Agente RAG: Consulta Inteligente de Documentos PDF")
+    st.caption("Teoría de Aprendizaje de Máquinas (TAM) · ChromaDB + PyPDFLoader + Arnés de Dominio")
+
+    if str(RAG_DIR) not in sys.path:
+        sys.path.insert(0, str(RAG_DIR))
+    try:
+        from rag_agent import arnes, build_vectorstore, load_rag_backend
+    except ImportError as exc:
+        st.error(f"Faltan dependencias de RAG en este entorno: {exc}")
+        return
+
+    with st.container(border=True):
+        col_mode, col_pdf = st.columns(2)
+        with col_mode:
+            backend_mode = st.radio(
+                "Motor del agente",
+                ["Online (Google Gemini)", "Local (Ollama)"],
+                horizontal=True,
+            )
+        with col_pdf:
+            pdf_source = st.radio(
+                "Documento PDF",
+                ["RETIE · Libro 1 (por defecto)", "Subir otro PDF"],
+                horizontal=True,
+            )
+
+    api_key = None
+    ollama_model = "llama3.2:1b"
+    ollama_embed = "nomic-embed-text"
+
+    with st.container(border=True):
+        if backend_mode == "Online (Google Gemini)":
+            saved_key = _resolve_gemini_api_key()
+            api_key = saved_key or st.text_input(
+                "Google Gemini API Key",
+                type="password",
+                placeholder="Pega tu API Key de Google AI Studio...",
+            )
+            if not api_key:
+                st.info("Ingresa tu API Key de Gemini (o configúrala en `st.secrets`) para activar el agente.")
+                return
+        else:
+            col_ol1, col_ol2 = st.columns(2)
+            with col_ol1:
+                ollama_model = st.text_input("Modelo LLM (Ollama)", value="llama3.2:1b")
+            with col_ol2:
+                ollama_embed = st.text_input("Modelo Embeddings (Ollama)", value="nomic-embed-text")
+            st.caption("Requiere Ollama corriendo localmente (`ollama serve`).")
+
+        pdf_bytes = None
+        doc_description = "RETIE Libro 1 - Disposiciones Generales de instalaciones eléctricas en Colombia"
+
+        if pdf_source == "RETIE · Libro 1 (por defecto)":
+            if not DEFAULT_RAG_PDF.exists():
+                st.error(f"No se encontró el PDF por defecto en: {DEFAULT_RAG_PDF}")
+                return
+            signature = f"default|{DEFAULT_RAG_PDF}|{backend_mode}|{ollama_embed}"
+        else:
+            uploaded_pdf = st.file_uploader("Subir archivo PDF", type=["pdf"])
+            doc_description = st.text_input(
+                "Descripción breve del PDF",
+                placeholder="Ej: Apuntes de álgebra lineal o manual de laboratorio",
+            )
+            if not uploaded_pdf or not doc_description.strip():
+                st.info("Sube un PDF y escribe una breve descripción del tema para indexarlo.")
+                return
+            pdf_bytes = uploaded_pdf.getvalue()
+            pdf_hash = hashlib.md5(pdf_bytes).hexdigest()
+            signature = f"upload|{pdf_hash}|{backend_mode}|{ollama_embed}"
+
+    try:
+        embeddings, llm = load_rag_backend(backend_mode, api_key, ollama_model, ollama_embed)
+        if st.session_state.get("rag_signature") != signature:
+            with st.spinner("Indexando PDF en ChromaDB..."):
+                st.session_state.rag_vectorstore = build_vectorstore(
+                    pdf_bytes=pdf_bytes,
+                    pdf_path=DEFAULT_RAG_PDF if pdf_bytes is None else None,
+                    embeddings=embeddings,
+                )
+                st.session_state.rag_signature = signature
+                st.session_state.rag_messages = []
+    except Exception as exc:
+        st.error(f"Error al inicializar el agente RAG: {exc}")
+        return
+
+    if "rag_messages" not in st.session_state:
+        st.session_state.rag_messages = []
+
+    for msg in st.session_state.rag_messages:
+        with st.chat_message(msg["role"]):
+            st.markdown(msg["content"])
+
+    query = st.chat_input("Escribe tu pregunta sobre el documento...")
+    if query:
+        st.session_state.rag_messages.append({"role": "user", "content": query})
+        with st.chat_message("user"):
+            st.markdown(query)
+
+        with st.chat_message("assistant"):
+            with st.spinner("Consultando el documento..."):
+                try:
+                    res = arnes(query, st.session_state.rag_vectorstore, llm, doc_description)
+                    reply = res["answer"]
+                    if res["pages"]:
+                        reply += f"\n\n*Páginas consultadas: {', '.join(res['pages'])}*"
+                except Exception as exc:
+                    reply = f"Error al consultar el agente: {exc}"
+                st.markdown(reply)
+        st.session_state.rag_messages.append({"role": "assistant", "content": reply})
+
+
 def main():
     with st.container(border=True):
         module = st.radio(
@@ -459,6 +591,7 @@ def main():
                 "Módulos 1 y 2 · Clasificador MNIST",
                 "Módulo 3 · Regresión No Lineal (Coseno)",
                 "Módulo 4 · Series de Tiempo (RNN / LSTM / GRU)",
+                "Módulo 5 · Agente RAG (PDF + Arnés)",
             ],
             horizontal=True,
         )
@@ -468,6 +601,9 @@ def main():
         return
     if module == "Módulo 4 · Series de Tiempo (RNN / LSTM / GRU)":
         render_time_series_module()
+        return
+    if module == "Módulo 5 · Agente RAG (PDF + Arnés)":
+        render_rag_module()
         return
 
     st.title("Clasificador de Dígitos MNIST")

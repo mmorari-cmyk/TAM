@@ -5,3 +5,9 @@ opencv-python-headless
 matplotlib
 numpy
 pandas
+pypdf
+chromadb
+langchain-community
+langchain-chroma
+langchain-text-splitters
+langchain-google-genai
