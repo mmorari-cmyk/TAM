@@ -24,7 +24,7 @@ def load_rag_backend(mode: str, api_key: str | None, ollama_model: str, ollama_e
         from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
 
         embeddings = GoogleGenerativeAIEmbeddings(
-            model="models/text-embedding-004",
+            model="models/gemini-embedding-001",
             google_api_key=api_key,
         )
         llm = ChatGoogleGenerativeAI(
