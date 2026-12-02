@@ -38,11 +38,7 @@ def load_rag_backend(mode: str, api_key: str | None, ollama_model: str, ollama_e
         )
         return embeddings, llm
 
-    try:
-        from langchain_ollama import ChatOllama, OllamaEmbeddings
-    except ImportError:
-        from langchain_community.chat_models import ChatOllama
-        from langchain_community.embeddings import OllamaEmbeddings
+    from langchain_ollama import ChatOllama, OllamaEmbeddings
 
     embeddings = OllamaEmbeddings(model=ollama_embed)
     llm = ChatOllama(model=ollama_model, temperature=0.1)

@@ -12,3 +12,5 @@ langchain-community
 langchain-chroma
 langchain-text-splitters
 langchain-google-genai
+langchain-ollama
+ollama
