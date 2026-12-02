@@ -478,6 +478,10 @@ def render_rag_module():
     if str(RAG_DIR) not in sys.path:
         sys.path.insert(0, str(RAG_DIR))
     try:
+        import importlib
+        import rag_agent
+
+        importlib.reload(rag_agent)
         from rag_agent import arnes, build_vectorstore, load_rag_backend
     except ImportError as exc:
         st.error(f"Faltan dependencias de RAG en este entorno: {exc}")

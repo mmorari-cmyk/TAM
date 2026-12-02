@@ -28,7 +28,7 @@ def load_rag_backend(mode: str, api_key: str | None, ollama_model: str, ollama_e
             google_api_key=api_key,
         )
         llm = ChatGoogleGenerativeAI(
-            model="gemini-2.5-flash",
+            model="gemini-3.5-flash-lite",
             google_api_key=api_key,
             temperature=0.1,
         )
