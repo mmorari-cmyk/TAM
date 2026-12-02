@@ -17,7 +17,7 @@ x_test = (x_test / 255.0).astype("float32")
 x_train_dense = x_train.reshape(x_train.shape[0], 28 * 28)
 x_test_dense = x_test.reshape(x_test.shape[0], 28 * 28)
 
-# Modelo funcional denso (exacto a scratchpad_3.ipynb)
+# Modelo funcional denso
 In = tf.keras.layers.Input(shape=(784,))
 Cp1 = tf.keras.layers.Dense(64, activation="relu")(In)
 Cp2 = tf.keras.layers.Dense(64, activation="relu")(Cp1)
@@ -38,7 +38,7 @@ Model.save(BASE_DIR / "mnist_model.keras")
 x_train_conv = x_train[..., np.newaxis]
 x_test_conv = x_test[..., np.newaxis]
 
-# Modelo funcional convolucional (exacto a scratchpad_3.ipynb)
+# Modelo funcional convolucional
 In = tf.keras.layers.Input(shape=(28, 28, 1), name="Input")
 conv1 = tf.keras.layers.Conv2D(32, kernel_size=3, activation="relu", strides=1, padding="same", name="Convolucion_1")(In)
 max = tf.keras.layers.MaxPooling2D(pool_size=(2, 2), name="Pooling_1")(conv1)
