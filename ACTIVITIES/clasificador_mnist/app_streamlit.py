@@ -12,6 +12,7 @@ import streamlit as st
 BASE_DIR = Path(__file__).resolve().parent
 MODEL_DENSE_PATH = BASE_DIR / "mnist_model.keras"
 MODEL_CONV_PATH = BASE_DIR / "mnist_model_conv.keras"
+MODEL_COS_PATH = BASE_DIR / "modelo_coseno_regresion.keras"
 
 st.set_page_config(
     page_title="TAM · Clasificador MNIST",
@@ -267,7 +268,75 @@ def render_cnn_tab(model, model_input: np.ndarray, is_cnn: bool):
         plt.close(fig_c2)
 
 
+def render_cosine_regression_module():
+    """Render nonlinear regression module for y = cos(2 * pi * 2 * x)."""
+    st.title("Regresión No Lineal: Función Coseno")
+    st.caption("Teoría de Aprendizaje de Máquinas (TAM) · Aproximación continua de y = cos(4πx) con MLP (3×64 SELU)")
+
+    try:
+        model_cos = load_keras_model(MODEL_COS_PATH)
+    except FileNotFoundError as exc:
+        st.error(f"No se encontró el modelo de regresión: {exc}")
+        return
+
+    with st.container(border=True):
+        x_val = st.slider(
+            "Valor de entrada x",
+            min_value=-2.0,
+            max_value=2.0,
+            value=0.25,
+            step=0.01,
+        )
+
+    y_real = float(np.cos(2 * np.pi * 2 * x_val))
+    y_pred = float(model_cos.predict(np.array([[x_val]], dtype=np.float32), verbose=0)[0][0])
+    err_abs = abs(y_real - y_pred)
+
+    col1, col2, col3 = st.columns(3)
+    with col1:
+        with st.container(border=True):
+            st.metric("Valor real cos(4πx)", f"{y_real:.4f}")
+    with col2:
+        with st.container(border=True):
+            st.metric("Predicción del modelo", f"{y_pred:.4f}")
+    with col3:
+        with st.container(border=True):
+            st.metric("Error absoluto", f"{err_abs:.4f}")
+
+    x_grid = np.arange(-2.0, 2.0, 0.01, dtype=np.float32).reshape(-1, 1)
+    y_real_curve = np.cos(2 * np.pi * 2 * x_grid)
+    y_pred_curve = model_cos.predict(x_grid, verbose=0)
+
+    with st.container(border=True):
+        st.subheader("Señal real vs. predicción de la red neuronal")
+        fig, ax = plt.subplots(figsize=(10, 4))
+        ax.plot(x_grid, y_real_curve, label="Señal real cos(4πx)", color="#1f77b4", linewidth=2, alpha=0.8)
+        ax.plot(x_grid, y_pred_curve, label="Predicción MLP", color="#d62728", linestyle="--", linewidth=2)
+        ax.scatter([x_val], [y_pred], color="#2ca02c", s=80, zorder=5, label=f"Punto evaluado (x={x_val:.2f})")
+        ax.set_xlabel("x")
+        ax.set_ylabel("Amplitud")
+        ax.grid(True, alpha=0.3)
+        ax.legend()
+        fig.tight_layout()
+        st.pyplot(fig)
+        plt.close(fig)
+
+
 def main():
+    with st.container(border=True):
+        module = st.radio(
+            "Módulo activo",
+            [
+                "Módulos 1 y 2 · Clasificador MNIST",
+                "Módulo 3 · Regresión No Lineal (Coseno)",
+            ],
+            horizontal=True,
+        )
+
+    if module == "Módulo 3 · Regresión No Lineal (Coseno)":
+        render_cosine_regression_module()
+        return
+
     st.title("Clasificador de Dígitos MNIST")
     st.caption("Teoría de Aprendizaje de Máquinas (TAM) · Comparación entre Red Densa (MLP) y Red Convolucional (CNN 2D)")
 
