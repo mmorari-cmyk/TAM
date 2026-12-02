@@ -70,10 +70,16 @@ def _extract_text(response) -> str:
     """Normalize LangChain message content (string or content-block list) to plain text."""
     content = getattr(response, "content", response)
     if isinstance(content, list):
-        return "\n".join(
-            str(part.get("text", part) if isinstance(part, dict) else part)
-            for part in content
-        ).strip()
+        parts = []
+        for part in content:
+            if isinstance(part, dict):
+                if part.get("type") == "thinking":
+                    continue
+                if "text" in part:
+                    parts.append(str(part["text"]))
+            else:
+                parts.append(str(part))
+        return "\n".join(parts).strip()
     return str(content).strip()
 
 
@@ -90,8 +96,8 @@ def arnes(query: str, vectorstore, llm, doc_description: str) -> dict:
         "responde exactamente una palabra: BLOQUEADA."
     )
     guard_resp = _extract_text(llm.invoke(guard_prompt)).upper()
-    first_word = guard_resp.split()[0].strip(".,:;!\"'") if guard_resp.split() else ""
-    if first_word != "PERMITIDA":
+    is_allowed = ("PERMITIDA" in guard_resp) and ("BLOQUEADA" not in guard_resp)
+    if not is_allowed:
         return {
             "answer": "Solo puedo responder preguntas sobre Circuitos y Dispositivos.",
             "pages": [],
