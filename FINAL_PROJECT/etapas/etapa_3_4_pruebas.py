@@ -1,0 +1,926 @@
+import json
+import os
+import random
+import re
+from pathlib import Path
+
+from langchain_chroma import Chroma
+from langchain_core.documents import Document
+from langchain_core.tools import tool
+from langchain_ollama import ChatOllama, OllamaEmbeddings
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+
+from etapas.etapa_1_ingesta import DATA_DIR, INDEX_PATH, VACANCIES_DIR, load_json_list, save_json
+
+SKILL_PATH = Path(__file__).resolve().parent.parent / "skill_evaluador.md"
+RESOURCES_DIR = DATA_DIR / "recursos"
+DEFAULT_DIAGNOSTIC_SVG = RESOURCES_DIR / "falla_placa_diagnostico.svg"
+
+OFF_TOPIC_KEYWORDS = ("capital de", "presidente", "chiste", "receta", "clima", "horoscopo")
+STAGE3_TIME_LIMIT_SEC = 35.0
+STAGE3_FALLBACK_STEPS = [
+    "Medir variables base y reproducir la anomalía en entorno controlado",
+    "Inspeccionar el componente o módulo con mayor degradación",
+    "Aislar la etapa afectada para descartar fallos en cascada",
+    "Aplicar corrección y validar estabilidad bajo carga nominal",
+]
+
+
+def _extract_vacancy_keywords(vacancy_id: str, limit: int = 8) -> tuple[str, str, list[str]]:
+    """Return (cargo, vacante_md_excerpt, top_keywords) for any uploaded vacancy."""
+    vac_json_path = VACANCIES_DIR / vacancy_id / "vacante.json"
+    vac_md_path = VACANCIES_DIR / vacancy_id / "vacante.md"
+    cargo = "Cargo Técnico"
+    if vac_json_path.is_file():
+        cargo = json.loads(vac_json_path.read_text(encoding="utf-8")).get("cargo", cargo)
+    vac_md = vac_md_path.read_text(encoding="utf-8") if vac_md_path.is_file() else cargo
+
+    stopwords = {
+        "para", "como", "pero", "sobre", "entre", "desde", "hasta", "donde", "cuando",
+        "esta", "este", "estos", "estas", "una", "unos", "unas", "con", "sin", "por",
+        "las", "los", "del", "que", "and", "the", "for", "with", "from", "that", "this",
+        "experiencia", "requisitos", "cargo", "perfil", "manejo", "conocimientos",
+        "buscamos", "requerimos", "empresa", "area", "área", "trabajo", "equipo",
+    }
+    tokens = re.findall(r"[A-Za-zÀ-ÿ0-9+#.-]{3,}", vac_md.lower())
+    freq: dict[str, int] = {}
+    for tok in tokens:
+        if tok in stopwords or tok.isdigit():
+            continue
+        freq[tok] = freq.get(tok, 0) + 1
+    ranked = [w for w, _ in sorted(freq.items(), key=lambda x: x[1], reverse=True)[:limit]]
+    return cargo, vac_md[:1500], ranked or ["sistema", "diagnostico", "calidad", "proceso"]
+
+
+def _fallback_visual_case(vacancy_id: str, seed_idx: int = 0) -> dict:
+    """Build a domain-adapted visual diagnostic case from vacante.md with variation by seed."""
+    cargo, vac_md, keywords = _extract_vacancy_keywords(vacancy_id, limit=10)
+    lower_all = f"{cargo} {vac_md}".lower()
+    is_hardware = any(k in lower_all for k in ("embebid", "firmware", "pcb", "stm32", "ldo", "microcontrolador"))
+
+    if is_hardware:
+        return {
+            "titulo_diagrama": f"BANCO DE PRUEBAS · {cargo.upper()[:38]}",
+            "nodos": [
+                {"nombre": "Fuente 12V", "estado": "IN: 12.0V OK", "nivel": "ok"},
+                {"nombre": "LDO U2 (5V)", "estado": "Temp: 112 °C · OUT: 1.8V", "nivel": "warn"},
+                {"nombre": "MCU / Carga", "estado": "No arranca", "nivel": "err"},
+            ],
+            "alerta_sintoma": "C4 en línea de 5V presenta sobrecalentamiento y baja impedancia a GND.",
+            "diagnostico_opciones": {
+                "A": "Corto o baja impedancia en C4 que sobrecarga el LDO U2, cae la salida a 1.8V e impide el arranque del MCU.",
+                "B": "Fallo en la fuente principal de 12V que entrega voltaje insuficiente antes de entrar al regulador LDO U2.",
+                "C": "Error de programación en el firmware del MCU STM32 que no afecta la temperatura ni el voltaje de salida de U2.",
+            },
+            "diagnostico_correcto": "A",
+            "palabras_clave": ["corto", "short", "c4", "condensador", "regulador", "ldo", "voltaje", "impedancia", "gnd", "carga"],
+            "pasos_correctos": [
+                "Medir voltaje de entrada y salida",
+                "Inspeccionar componente con sobrecalentamiento (C4 / LDO)",
+                "Aislar la carga (desconectar MCU o retirar C4)",
+                "Reemplazar componente dañado y verificar 5V estables",
+            ],
+            "contexto_trampa": "la línea de alimentación 5V y el componente C4 / regulador LDO",
+        }
+
+    # Rotate focus keywords so different candidates get distinct scenarios even in fallback.
+    n_kw = max(len(keywords), 1)
+    focus_1 = keywords[(seed_idx + 0) % n_kw]
+    focus_2 = keywords[(seed_idx + 1) % n_kw]
+    focus_3 = keywords[(seed_idx + 2) % n_kw]
+    return {
+        "titulo_diagrama": f"FLUJO OPERATIVO · {cargo.upper()[:38]}",
+        "nodos": [
+            {"nombre": f"Entrada ({focus_1[:14]})", "estado": "Carga nominal OK", "nivel": "ok"},
+            {"nombre": f"Proceso ({focus_2[:14]})", "estado": "Degradación / Alerta", "nivel": "warn"},
+            {"nombre": f"Salida ({focus_3[:14]})", "estado": "Fallo intermitente", "nivel": "err"},
+        ],
+        "alerta_sintoma": f"Anomalía crítica en {focus_2} al operar con picos de demanda en {cargo}.",
+        "diagnostico_opciones": {
+            "A": f"Fallo en la entrada inicial ({focus_1}) aunque el diagrama muestra carga nominal estable antes de llegar a {focus_2}.",
+            "B": f"Cuello de botella o falla interna en {focus_2} que degrada la operación y provoca fallos intermitentes en {focus_3}.",
+            "C": f"Problema puramente cosmético en {focus_3} sin relación con la degradación observada en {focus_2}.",
+        },
+        "diagnostico_correcto": "B",
+        "palabras_clave": list(dict.fromkeys(keywords[:6] + ["causa", "aislar", "validar", "métrica", "cuello", "error", "carga"])),
+        "pasos_correctos": [
+            f"Medir variables base y reproducir el fallo en {focus_1}",
+            f"Inspeccionar registros y estado del módulo {focus_2}",
+            f"Aislar {focus_2} respecto a {focus_3} para confirmar causa raíz",
+            f"Aplicar corrección y validar estabilidad integral en {cargo}",
+        ],
+        "contexto_trampa": f"el incidente entre {focus_1}, {focus_2} y {focus_3} en {cargo}",
+    }
+
+
+def _shuffle_three_options(opciones: dict[str, str], correcta: str) -> tuple[dict[str, str], str]:
+    """Randomly permute A/B/C option texts while keeping the correct answer key accurate."""
+    correct_text = opciones.get(correcta, "")
+    texts = [opciones[k] for k in ("A", "B", "C") if k in opciones]
+    random.shuffle(texts)
+    shuffled = {label: text for label, text in zip(("A", "B", "C"), texts)}
+    new_correct = next((label for label, text in shuffled.items() if text == correct_text), correcta)
+    return shuffled, new_correct
+
+
+def _randomize_mcq_list(questions: list[dict]) -> list[dict]:
+    """Shuffle A/B/C options across a list of MCQ dictionaries."""
+    randomized: list[dict] = []
+    for q in questions:
+        new_opts, new_corr = _shuffle_three_options(q["opciones"], q["correcta"])
+        randomized.append({**q, "opciones": new_opts, "correcta": new_corr})
+    return randomized
+
+
+def generate_stage3_visual_case(vacancy_id: str, postulacion_id: str = "") -> tuple[dict, str]:
+    """Generate a distinct Stage 3 visual fault case tailored to the vacancy and candidate."""
+    seed_idx = sum(ord(ch) for ch in postulacion_id) if postulacion_id else random.randint(0, 9)
+    fallback_case = _fallback_visual_case(vacancy_id, seed_idx=seed_idx)
+    fb_opts, fb_corr = _shuffle_three_options(
+        fallback_case["diagnostico_opciones"], fallback_case["diagnostico_correcto"]
+    )
+    fallback_case["diagnostico_opciones"] = fb_opts
+    fallback_case["diagnostico_correcto"] = fb_corr
+    cargo, vac_excerpt, keywords = _extract_vacancy_keywords(vacancy_id, limit=10)
+    focus_kw = keywords[seed_idx % len(keywords)]
+    llm, model_name = get_chat_ollama(json_mode=True, temperature=0.7)
+    if llm is None:
+        return fallback_case, "Caso Visual Contextual Local (vacante.md)"
+
+    skill_prompt = load_skill_prompt()
+    # Flat JSON schema so small local models (1B-3B) generate reliable valid JSON.
+    prompt = (
+        f"Vacante: {cargo}\nFoco de este escenario: {focus_kw}\nContexto:\n{vac_excerpt[:850]}\n\n"
+        "Crea un caso de falla técnico distinto y realista en español para diagnosticar en 35s.\n"
+        "Devuelve JSON plano exacto con estas llaves:\n"
+        '{"titulo": "...", "n1": "etapa1", "e1": "OK", "n2": "etapa2_falla", "e2": "Alerta", '
+        '"n3": "etapa3_efecto", "e3": "Fallo", "alerta": "síntoma corto", '
+        '"A": "opción A", "B": "opción B", "C": "opción C", "correcta": "B", '
+        '"p1": "paso 1", "p2": "paso 2", "p3": "paso 3", "p4": "paso 4"}'
+    )
+    try:
+        resp = llm.invoke([("system", skill_prompt), ("human", prompt)])
+        p = _extract_json_block(str(resp.content))
+        if (
+            isinstance(p, dict)
+            and all(isinstance(p.get(k), str) and p[k].strip() for k in ("titulo", "n1", "e1", "n2", "e2", "n3", "e3", "alerta", "A", "B", "C", "p1", "p2", "p3", "p4"))
+            and p.get("correcta") in ("A", "B", "C")
+        ):
+            opts, corr = _shuffle_three_options(
+                {"A": p["A"].strip(), "B": p["B"].strip(), "C": p["C"].strip()},
+                p["correcta"],
+            )
+            case_data = {
+                "titulo_diagrama": p["titulo"].strip(),
+                "nodos": [
+                    {"nombre": p["n1"].strip(), "estado": p["e1"].strip(), "nivel": "ok"},
+                    {"nombre": p["n2"].strip(), "estado": p["e2"].strip(), "nivel": "warn"},
+                    {"nombre": p["n3"].strip(), "estado": p["e3"].strip(), "nivel": "err"},
+                ],
+                "alerta_sintoma": p["alerta"].strip(),
+                "diagnostico_opciones": opts,
+                "diagnostico_correcto": corr,
+                "pasos_correctos": [p["p1"].strip(), p["p2"].strip(), p["p3"].strip(), p["p4"].strip()],
+                "contexto_trampa": f"{p['n2'].strip()} en {cargo}",
+            }
+            return case_data, f"ChatOllama JSON ({model_name}) + vacante.md"
+    except Exception:
+        pass
+    return fallback_case, "Caso Visual Contextual Local (vacante.md)"
+
+
+def render_diagnostic_svg(case_data: dict, vacancy_id: str) -> Path:
+    """Render an SVG diagnostic diagram adapted to the vacancy's Stage 3 visual case."""
+    import html as html_lib
+
+    RESOURCES_DIR.mkdir(parents=True, exist_ok=True)
+    out_svg = RESOURCES_DIR / f"diagnostico_{vacancy_id}.svg"
+    palette = {
+        "ok": ("#334155", "#94a3b8", "#f8fafc", "#4ade80"),
+        "warn": ("#451a03", "#f97316", "#fed7aa", "#fb923c"),
+        "err": ("#334155", "#f87171", "#f8fafc", "#fca5a5"),
+    }
+    title = html_lib.escape(str(case_data.get("titulo_diagrama", "CASO TÉCNICO"))[:56])
+    alerta = html_lib.escape(str(case_data.get("alerta_sintoma", ""))[:92])
+    nodos = case_data.get("nodos", [])[:3]
+
+    blocks_svg = []
+    x_positions = [45, 315, 585]
+    for idx, node in enumerate(nodos):
+        x = x_positions[idx]
+        fill, stroke, title_col, sub_col = palette.get(node.get("nivel", "ok"), palette["ok"])
+        name = html_lib.escape(str(node.get("nombre", f"Módulo {idx + 1}"))[:22])
+        state = html_lib.escape(str(node.get("estado", ""))[:26])
+        blocks_svg.append(
+            f'<rect x="{x}" y="105" width="230" height="105" fill="{fill}" stroke="{stroke}" stroke-width="2.5" rx="8"/>'
+            f'<text x="{x + 16}" y="146" fill="{title_col}" font-family="monospace" font-size="16" font-weight="bold">{name}</text>'
+            f'<text x="{x + 16}" y="178" fill="{sub_col}" font-family="monospace" font-size="14">{state}</text>'
+        )
+
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 360">'
+        '<rect width="860" height="360" fill="#0f172a" rx="14"/>'
+        '<rect x="20" y="20" width="820" height="320" fill="#1e293b" stroke="#38bdf8" stroke-width="2.5" rx="10"/>'
+        f'<text x="45" y="66" fill="#e2e8f0" font-family="monospace" font-size="19" font-weight="bold">{title}</text>'
+        '<line x1="275" y1="158" x2="315" y2="158" stroke="#38bdf8" stroke-width="4"/>'
+        '<line x1="545" y1="158" x2="585" y2="158" stroke="#f87171" stroke-width="4" stroke-dasharray="8,5"/>'
+        + "".join(blocks_svg)
+        + '<circle cx="58" cy="272" r="12" fill="#ef4444" opacity="0.9"/>'
+        + f'<text x="82" y="278" fill="#fca5a5" font-family="monospace" font-size="15">{alerta}</text>'
+        + "</svg>"
+    )
+    out_svg.write_text(svg, encoding="utf-8")
+    return out_svg
+
+
+def _read_gemini_api_key() -> str:
+    """Read GEMINI_API_KEY or GOOGLE_API_KEY from environment or Streamlit secrets."""
+    key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
+    if not key:
+        try:
+            import streamlit as st
+
+            key = str(st.secrets.get("GEMINI_API_KEY", "") or st.secrets.get("GOOGLE_API_KEY", ""))
+        except Exception:
+            key = ""
+    return key.strip()
+
+
+def get_chat_ollama(json_mode: bool = False, temperature: float = 0.1) -> tuple[object, str] | tuple[None, None]:
+    """Return local ChatOllama if running, or cloud Gemini ChatGoogleGenerativeAI if API key is set."""
+    try:
+        import ollama
+
+        models_info = ollama.list()
+        available = [m.model for m in getattr(models_info, "models", [])]
+        chat_model = next((m for m in available if "embed" not in m and "nomic" not in m), None)
+        if chat_model:
+            kwargs = {"format": "json"} if json_mode else {}
+            return ChatOllama(model=chat_model, temperature=temperature, **kwargs), chat_model
+    except Exception:
+        pass
+
+    api_key = _read_gemini_api_key()
+    if api_key:
+        try:
+            from langchain_google_genai import ChatGoogleGenerativeAI
+
+            return (
+                ChatGoogleGenerativeAI(model="gemini-2.5-flash", google_api_key=api_key, temperature=temperature),
+                "Gemini 2.5 Flash (Cloud)",
+            )
+        except Exception:
+            pass
+    return None, None
+
+
+def load_skill_prompt() -> str:
+    """Load the evaluator system prompt from skill_evaluador.md."""
+    if SKILL_PATH.is_file():
+        return SKILL_PATH.read_text(encoding="utf-8").strip()
+    return "Eres un evaluador técnico de ingeniería."
+
+
+def arnes_dominio(candidate_text: str) -> tuple[bool, str]:
+    """Verify that candidate input stays within the engineering assessment domain."""
+    lower = candidate_text.lower().strip()
+    if len(lower) < 10:
+        return False, "Respuesta demasiado breve para demostrar criterio técnico."
+    if any(bad in lower for bad in OFF_TOPIC_KEYWORDS):
+        return False, "La respuesta está fuera del dominio técnico de la evaluación."
+    return True, "OK"
+
+
+@tool
+def consultar_vacante_rag(query_y_vacante: str) -> str:
+    """Busca requisitos clave en vacante.md usando ChromaDB + OllamaEmbeddings o bloques locales."""
+    parts = query_y_vacante.split("::", maxsplit=1)
+    vacancy_id = parts[0].strip()
+    query = parts[1].strip() if len(parts) > 1 else "requisitos técnicos"
+    vacancy_md_path = VACANCIES_DIR / vacancy_id / "vacante.md"
+    if not vacancy_md_path.is_file():
+        return "Vacante no encontrada."
+
+    vacancy_md = vacancy_md_path.read_text(encoding="utf-8")
+    splitter = RecursiveCharacterTextSplitter(chunk_size=600, chunk_overlap=80)
+    chunks = [c.strip() for c in splitter.split_text(vacancy_md) if len(c.strip()) > 20]
+    try:
+        import ollama
+
+        available = [m.model for m in getattr(ollama.list(), "models", [])]
+        embed_model = next((m for m in available if "nomic" in m or "embed" in m), None)
+        if embed_model and chunks:
+            docs = [Document(page_content=c, metadata={"bloque": i + 1}) for i, c in enumerate(chunks)]
+            db = Chroma.from_documents(
+                documents=docs,
+                embedding=OllamaEmbeddings(model=embed_model),
+                collection_name=f"sjt_{vacancy_id}",
+            )
+            hits = db.similarity_search(query, k=min(3, len(chunks)))
+            return "\n---\n".join(h.page_content for h in hits)
+    except Exception:
+        pass
+    return "\n---\n".join(chunks[:3])
+
+
+@tool
+def registrar_evaluacion_practica(payload_json: str) -> str:
+    """Guarda el resultado de las Etapas 3 y 4 en evaluacion_practica.json."""
+    data = json.loads(payload_json)
+    post_id = data["postulacion_id"]
+    out_path = DATA_DIR / "postulaciones" / post_id / "evaluacion_practica.json"
+    save_json(out_path, data)
+    return f"Evaluación guardada en {out_path}"
+
+
+def _extract_json_block(raw_text: str) -> dict | None:
+    """Parse the first JSON object from an LLM response."""
+    match = re.search(r"\{.*\}", raw_text, re.DOTALL)
+    if not match:
+        return None
+    try:
+        parsed = json.loads(match.group(0))
+        return parsed if isinstance(parsed, dict) else None
+    except Exception:
+        return None
+
+
+def _rubric_stage3(
+    diag_answer: str,
+    steps_order: list[str],
+    elapsed_sec: float,
+    expected_keywords: list[str] | None = None,
+    expected_steps: list[str] | None = None,
+) -> tuple[float, str]:
+    """Deterministic fallback rubric for Stage 3 practical diagnosis and step ordering."""
+    lower = diag_answer.lower()
+    keywords = expected_keywords or ["causa", "aislar", "validar", "error", "carga", "métrica"]
+    steps_ref = expected_steps or STAGE3_FALLBACK_STEPS
+
+    diag_hits = sum(1 for kw in keywords if kw.lower() in lower)
+    diag_score = min(diag_hits / 2.5, 1.0)
+    time_bonus = 1.0 if elapsed_sec <= STAGE3_TIME_LIMIT_SEC else 0.75
+
+    matches = sum(1 for a, b in zip(steps_order, steps_ref) if a == b)
+    order_score = matches / max(len(steps_ref), 1)
+    score = round(0.5 * (diag_score * time_bonus) + 0.5 * order_score, 4)
+    feedback = (
+        f"Diagnóstico: {diag_hits} conceptos clave detectados en {elapsed_sec:.1f}s. "
+        f"Orden de pasos de ingeniería: {matches}/{len(steps_ref)} correctos."
+    )
+    return score, feedback
+
+
+def _rubric_stage4(sjt_answer: str) -> tuple[float, str]:
+    """Deterministic fallback rubric for Stage 4 engineering judgment and ethical trade-off."""
+    lower = sjt_answer.lower()
+    quality_hits = sum(
+        1 for kw in ("calidad", "cliente", "informar", "transparencia", "lote", "reemplazar", "prueba", "norma", "garant", "riesgo")
+        if kw in lower
+    )
+    unsafe_hits = sum(1 for kw in ("ocultar", "enviar igual", "ignorar", "callar", "maquillar") if kw in lower)
+    raw = max(0.0, min((quality_hits / 3.0) - 0.35 * unsafe_hits, 1.0))
+    score = round(raw, 4)
+    feedback = (
+        f"Criterio SJT: {quality_hits} indicadores de calidad y honestidad técnica"
+        + (" (alerta: lenguaje de riesgo detectado)." if unsafe_hits else ".")
+    )
+    return score, feedback
+
+
+def _fallback_mcq_questions(vacancy_id: str, postulacion_id: str) -> list[dict]:
+    """Build 3 domain-adapted challenging MCQs from vacancy/CV context if LLM JSON fails."""
+    vac_path = VACANCIES_DIR / vacancy_id / "vacante.json"
+    cargo = "el cargo técnico"
+    if vac_path.is_file():
+        cargo = json.loads(vac_path.read_text(encoding="utf-8")).get("cargo", cargo)
+
+    tam_path = DATA_DIR / "postulaciones" / postulacion_id / "evaluacion_tam.json"
+    matched_terms: list[str] = []
+    if tam_path.is_file():
+        matched_terms = json.loads(tam_path.read_text(encoding="utf-8")).get("xai", {}).get("terminos_coincidentes", [])
+    focus_skill = matched_terms[0] if matched_terms else "arquitectura del sistema"
+    second_skill = matched_terms[1] if len(matched_terms) > 1 else "integración y pruebas"
+
+    return [
+        {
+            "id": "q1_diagnostico",
+            "tipo": "Diagnóstico con síntomas reales",
+            "pregunta": (
+                f"En un incidente en producción para {cargo}, las pruebas de integración muestran latencia intermitente, "
+                f"consumo elevado de recursos y fallas esporádicas en {focus_skill} bajo carga pico. ¿Cuál es la causa raíz más probable?"
+            ),
+            "opciones": {
+                "A": f"Contención de recursos o fuga de estado en {focus_skill} que solo se manifiesta al superar el umbral de concurrencia.",
+                "B": f"Desajuste de versión menor en las dependencias auxiliares de {focus_skill} sin impacto en la gestión de concurrencia.",
+                "C": f"Error de formato en los registros de auditoría de {focus_skill} que retrasa únicamente la escritura en disco.",
+            },
+            "correcta": "A",
+        },
+        {
+            "id": "q2_orden_pasos",
+            "tipo": "Orden de decisiones paso a paso",
+            "pregunta": (
+                f"Antes de aplicar un cambio urgente sobre {second_skill} en {cargo}, ¿qué secuencia técnica reduce mejor el riesgo de regresión?"
+            ),
+            "opciones": {
+                "A": "Aplicar el ajuste directo en producción, monitorear métricas 10 minutos, documentar el cambio y luego crear pruebas.",
+                "B": "Reproducir el fallo con datos controlados, aislar el módulo afectado, validar con prueba de regresión y desplegar con monitoreo.",
+                "C": "Reiniciar el servicio afectado, duplicar la capacidad de cómputo, validar logs generales y cerrar el incidente.",
+            },
+            "correcta": "B",
+        },
+        {
+            "id": "q3_validacion_cv",
+            "tipo": f"Validación práctica de CV ({focus_skill})",
+            "pregunta": (
+                f"En tu hoja de vida se destaca experiencia en {focus_skill}. Si necesitas verificar que un cambio en {focus_skill} "
+                "no degrade la estabilidad del sistema, ¿qué evidencia técnica es más rigurosa?"
+            ),
+            "opciones": {
+                "A": "Confirmar que el proceso compila o inicia sin advertencias en el entorno local del desarrollador.",
+                "B": "Revisar visualmente que los archivos modificados coincidan con la guía de estilo del repositorio.",
+                "C": "Ejecutar pruebas automatizadas sobre casos límite, medir métricas base antes/después y validar ausencia de efectos colaterales.",
+            },
+            "correcta": "C",
+        },
+    ]
+
+
+def _generate_one_mcq_with_ollama(
+    llm: ChatOllama,
+    skill_prompt: str,
+    q_id: str,
+    q_type: str,
+    focus_context: str,
+    instruction: str,
+) -> dict | None:
+    """Generate one valid MCQ using ChatOllama in strict JSON mode."""
+    prompt = (
+        f"Contexto técnico:\n{focus_context}\n\n"
+        f"Objetivo de la pregunta ({q_type}): {instruction}\n"
+        "Las 3 opciones (A, B, C) deben ser en español, muy similares en longitud y vocabulario técnico, "
+        "plausibles y retadoras.\n"
+        'Devuelve JSON exacto: {"pregunta": "...", "A": "...", "B": "...", "C": "...", "correcta": "A"}'
+    )
+    try:
+        resp = llm.invoke([("system", skill_prompt), ("human", prompt)])
+        parsed = _extract_json_block(str(resp.content))
+        if (
+            isinstance(parsed, dict)
+            and parsed.get("pregunta")
+            and all(isinstance(parsed.get(k), str) and parsed[k].strip() for k in ("A", "B", "C"))
+            and parsed.get("correcta") in ("A", "B", "C")
+        ):
+            return {
+                "id": q_id,
+                "tipo": q_type,
+                "pregunta": parsed["pregunta"].strip(),
+                "opciones": {k: parsed[k].strip() for k in ("A", "B", "C")},
+                "correcta": parsed["correcta"],
+            }
+    except Exception:
+        pass
+    return None
+
+
+def generate_stage3_mcq(vacancy_id: str, postulacion_id: str) -> tuple[list[dict], str]:
+    """Generate 3 challenging, closely-worded MCQs from vacante.md (Chroma) + cv.md."""
+    vacancy_context = consultar_vacante_rag.invoke(f"{vacancy_id}::requisitos tecnicos diagnostico herramientas")
+    cv_path = DATA_DIR / "postulaciones" / postulacion_id / "cv.md"
+    cv_excerpt = cv_path.read_text(encoding="utf-8")[:1000] if cv_path.is_file() else ""
+    fallback_list = _fallback_mcq_questions(vacancy_id, postulacion_id)
+
+    llm, model_name = get_chat_ollama(json_mode=True, temperature=0.7)
+    if llm is None:
+        return _randomize_mcq_list(fallback_list), "Generador Contextual Local (Chroma/CV)"
+
+    skill_prompt = load_skill_prompt()
+    specs = [
+        (
+            "q1_diagnostico",
+            "Diagnóstico con síntomas reales",
+            vacancy_context[:900],
+            "Plantea un fallo técnico realista del cargo con síntomas o mediciones concretas y pregunta la causa raíz.",
+        ),
+        (
+            "q2_orden_pasos",
+            "Orden de decisiones paso a paso",
+            vacancy_context[:900],
+            "Plantea un incidente del cargo y pide elegir la secuencia de pasos de ingeniería correcta para resolverlo.",
+        ),
+        (
+            "q3_validacion_cv",
+            "Validación práctica de habilidad del CV",
+            f"Vacante:\n{vacancy_context[:500]}\n\nCV:\n{cv_excerpt[:600]}",
+            "Formula un caso práctico para verificar una habilidad técnica real que el candidato menciona en su CV.",
+        ),
+    ]
+
+    questions: list[dict] = []
+    ollama_hits = 0
+    for idx, (q_id, q_type, ctx, instr) in enumerate(specs):
+        generated = _generate_one_mcq_with_ollama(llm, skill_prompt, q_id, q_type, ctx, instr)
+        if generated is not None:
+            questions.append(generated)
+            ollama_hits += 1
+        else:
+            questions.append(fallback_list[idx])
+
+    questions = _randomize_mcq_list(questions)
+    if ollama_hits == 3:
+        return questions, f"ChromaDB + ChatOllama JSON ({model_name})"
+    if ollama_hits > 0:
+        return questions, f"ChromaDB + ChatOllama ({ollama_hits}/3) + Respaldo"
+    return questions, "Generador Contextual Local (Chroma/CV)"
+
+
+def evaluate_stage3_mcq(
+    vacancy_id: str,
+    postulacion_id: str,
+    questions: list[dict],
+    selected_answers: dict[str, str],
+    elapsed_sec: float,
+    per_question_times: list[float] | None = None,
+) -> dict:
+    """Score Stage 3 sequential MCQs with per-question anti-cheating time limits."""
+    payload = _load_existing_practical(postulacion_id)
+    payload["vacante_id"] = vacancy_id
+    payload["tiempo_diagnostico_seg"] = round(elapsed_sec, 1)
+    if per_question_times:
+        payload["tiempos_por_pregunta_seg"] = [round(t, 1) for t in per_question_times]
+
+    per_q_limit = 35.0
+    total_points = 0.0
+    correct_count = 0
+    discarded_count = 0
+
+    for idx, q in enumerate(questions):
+        ans = selected_answers.get(q["id"], "")
+        q_time = (
+            per_question_times[idx]
+            if per_question_times and idx < len(per_question_times)
+            else elapsed_sec / max(len(questions), 1)
+        )
+        if not ans or q_time > per_q_limit:
+            discarded_count += 1
+            continue
+        if ans == q["correcta"]:
+            correct_count += 1
+            total_points += 1.0
+
+    mcq_score = round(total_points / max(len(questions), 1), 4)
+    visual_score = payload.get("puntaje_visual_pasos")
+    if visual_score is not None:
+        final_score = round(0.5 * float(visual_score) + 0.5 * mcq_score, 4)
+        payload["puntaje_mcq_etapa_3"] = mcq_score
+    else:
+        final_score = mcq_score
+
+    payload["puntaje_practico"] = final_score
+    payload["aciertos_mcq"] = f"{correct_count}/{len(questions)}"
+    payload["respuestas_mcq"] = selected_answers
+    visual_fb = payload.get("retroalimentacion_visual", "")
+    mcq_fb = f"MCQ (35s): {correct_count}/{len(questions)} correctas (descartadas: {discarded_count})."
+    payload["retroalimentacion_practica"] = f"{visual_fb} | {mcq_fb}".strip(" |")
+    payload["motor_etapa_3"] = payload.get("motor_etapa_3", "Diagnóstico Visual + MCQ (35s)")
+    registrar_evaluacion_practica.invoke(json.dumps(payload, ensure_ascii=False))
+    return payload
+
+
+def _fallback_sjt_questions(vacancy_id: str) -> list[dict]:
+    """Build 2 domain-adapted SJT MCQs with realistic workplace trade-offs."""
+    vac_path = VACANCIES_DIR / vacancy_id / "vacante.json"
+    cargo = "el cargo"
+    if vac_path.is_file():
+        cargo = json.loads(vac_path.read_text(encoding="utf-8")).get("cargo", cargo)
+
+    return [
+        {
+            "id": "sjt1_calidad",
+            "tipo": "Compromiso Calidad vs. Entrega",
+            "pregunta": (
+                f"Como {cargo}, faltan 2 horas para una entrega crítica al cliente principal con multa por retraso, "
+                "pero en la última validación detectas una falla intermitente que podría afectar la operación. ¿Qué decides?"
+            ),
+            "opciones": {
+                "A": "Despachar la entrega actual para evitar la multa y programar una corrección silenciosa en el siguiente ciclo.",
+                "B": "Reportar de inmediato el hallazgo con evidencia técnica al líder y al cliente, aislar el riesgo y entregar solo lo validado bajo norma.",
+                "C": "Ajustar los umbrales de la prueba final para que la validación marque aprobado y cumplir con el horario pactado.",
+            },
+            "correcta": "B",
+        },
+        {
+            "id": "sjt2_honestidad",
+            "tipo": "Honestidad Técnica y Trazabilidad",
+            "pregunta": (
+                f"Durante una revisión técnica en {cargo}, notas que una métrica clave del reporte está inflada por un error "
+                "en los datos de entrada que nadie más advirtió antes de la reunión con gerencia. ¿Cómo procedes?"
+            ),
+            "opciones": {
+                "A": "Presentar el reporte tal como está para no retrasar la aprobación y corregir el script después sin generar alarma.",
+                "B": "Omitir esa métrica específica en la presentación y mostrar únicamente los indicadores secundarios favorables.",
+                "C": "Informar la anomalía antes de la decisión, mostrar el impacto real corregido y documentar cómo evitar que se repita.",
+            },
+            "correcta": "C",
+        },
+    ]
+
+
+def generate_stage4_sjt_mcq(vacancy_id: str) -> tuple[list[dict], str]:
+    """Generate 2 challenging SJT MCQs adapted to the vacancy via Chroma + ChatOllama."""
+    vacancy_context = consultar_vacante_rag.invoke(f"{vacancy_id}::responsabilidades calidad etica entrega")
+    fallback_list = _fallback_sjt_questions(vacancy_id)
+
+    llm, model_name = get_chat_ollama(json_mode=True, temperature=0.7)
+    if llm is None:
+        return _randomize_mcq_list(fallback_list), "Generador SJT Contextual Local"
+
+    skill_prompt = load_skill_prompt()
+    specs = [
+        (
+            "sjt1_calidad",
+            "Compromiso Calidad vs. Entrega",
+            vacancy_context[:900],
+            "Plantea un dilema real del cargo entre cumplir una entrega urgente/multa o respetar normas de calidad y seguridad.",
+        ),
+        (
+            "sjt2_honestidad",
+            "Honestidad Técnica y Trazabilidad",
+            vacancy_context[:900],
+            "Plantea un dilema real del cargo donde hay presión por ocultar o suavizar un error técnico frente a gerencia o cliente.",
+        ),
+    ]
+
+    questions: list[dict] = []
+    ollama_hits = 0
+    for idx, (q_id, q_type, ctx, instr) in enumerate(specs):
+        generated = _generate_one_mcq_with_ollama(llm, skill_prompt, q_id, q_type, ctx, instr)
+        if generated is not None:
+            questions.append(generated)
+            ollama_hits += 1
+        else:
+            questions.append(fallback_list[idx])
+
+    questions = _randomize_mcq_list(questions)
+    if ollama_hits == 2:
+        return questions, f"ChromaDB + ChatOllama JSON ({model_name})"
+    if ollama_hits > 0:
+        return questions, f"ChromaDB + ChatOllama ({ollama_hits}/2) + Respaldo"
+    return questions, "Generador SJT Contextual Local"
+
+
+def evaluate_stage4_sjt_mcq(
+    vacancy_id: str,
+    postulacion_id: str,
+    questions: list[dict],
+    selected_answers: dict[str, str],
+    elapsed_sec: float,
+    per_question_times: list[float] | None = None,
+) -> dict:
+    """Score Stage 4 SJT MCQs with strict 35s per-question timeout and persist result."""
+    payload = _load_existing_practical(postulacion_id)
+    payload["vacante_id"] = vacancy_id
+    payload["tiempo_sjt_seg"] = round(elapsed_sec, 1)
+
+    per_q_limit = 35.0
+    total_points = 0.0
+    correct_count = 0
+    discarded_count = 0
+
+    for idx, q in enumerate(questions):
+        ans = selected_answers.get(q["id"], "")
+        q_time = (
+            per_question_times[idx]
+            if per_question_times and idx < len(per_question_times)
+            else elapsed_sec / max(len(questions), 1)
+        )
+        if not ans or q_time > per_q_limit:
+            discarded_count += 1
+            continue
+        if ans == q["correcta"]:
+            correct_count += 1
+            total_points += 1.0
+
+    final_score = round(total_points / max(len(questions), 1), 4)
+    payload["puntaje_sjt"] = final_score
+    payload["aciertos_sjt"] = f"{correct_count}/{len(questions)}"
+    payload["respuestas_sjt"] = selected_answers
+    payload["retroalimentacion_sjt"] = (
+        f"SJT válidos: {correct_count}/{len(questions)} en {elapsed_sec:.1f}s "
+        f"(descartadas por tiempo: {discarded_count})."
+    )
+    payload["motor_etapa_4"] = "SJT Selección Múltiple Secuencial"
+    registrar_evaluacion_practica.invoke(json.dumps(payload, ensure_ascii=False))
+    return payload
+
+
+def _load_existing_practical(postulacion_id: str) -> dict:
+    """Load existing evaluacion_practica.json if present."""
+    path = DATA_DIR / "postulaciones" / postulacion_id / "evaluacion_practica.json"
+    if path.is_file():
+        return json.loads(path.read_text(encoding="utf-8"))
+    return {"postulacion_id": postulacion_id}
+
+
+def _build_interview_trap_question(
+    diag_answer: str,
+    steps_order: list[str],
+    trap_context: str = "el caso técnico de la vacante",
+) -> str:
+    """Generate the Stage 3 interview trap question tailored to the vacancy and candidate answer."""
+    first_step = steps_order[0] if steps_order else "tu primer paso"
+    excerpt = diag_answer.strip()[:120] if diag_answer.strip() else "el diagnóstico planteado"
+    return (
+        f"Sobre {trap_context}, indicaste '{excerpt}' y elegiste iniciar por '{first_step}'. "
+        "Explicá paso a paso qué evidencia o medición concreta confirmarías primero antes de intervenir."
+    )
+
+
+def evaluate_stage3_practical(
+    vacancy_id: str,
+    postulacion_id: str,
+    diag_answer: str,
+    steps_order: list[str],
+    elapsed_sec: float,
+    case_data: dict | None = None,
+) -> dict:
+    """Evaluate Stage 3 Block 1 (35s visual MCQ diagnosis + step ordering) for any vacancy."""
+    case_info = case_data or _fallback_visual_case(vacancy_id)
+    expected_steps = case_info.get("pasos_correctos", STAGE3_FALLBACK_STEPS)
+    trap_context = case_info.get("contexto_trampa", "el incidente de la vacante")
+    diag_opts = case_info.get("diagnostico_opciones", {})
+    correct_opt = case_info.get("diagnostico_correcto", "A")
+    chosen_text = diag_opts.get(diag_answer, diag_answer)
+
+    payload = _load_existing_practical(postulacion_id)
+    payload["vacante_id"] = vacancy_id
+    payload["tiempo_visual_seg"] = round(elapsed_sec, 1)
+    payload["orden_pasos"] = steps_order
+    payload["diagnostico_visual_respuesta"] = f"{diag_answer}: {chosen_text}".strip(": ")
+    payload["pregunta_trampa_entrevista"] = _build_interview_trap_question(
+        chosen_text, steps_order, trap_context=trap_context
+    )
+
+    if elapsed_sec > STAGE3_TIME_LIMIT_SEC or not diag_answer.strip():
+        payload["puntaje_visual_pasos"] = 0.0
+        payload["retroalimentacion_visual"] = (
+            f"Diagnóstico visual descartado por tiempo ({elapsed_sec:.1f}s > 35s) o sin respuesta."
+        )
+        payload["motor_etapa_3"] = "Temporizador Anti-IA (35s)"
+        registrar_evaluacion_practica.invoke(json.dumps(payload, ensure_ascii=False))
+        return payload
+
+    diag_ok = diag_answer.strip() == correct_opt
+    matches = sum(1 for a, b in zip(steps_order, expected_steps) if a == b)
+    order_score = matches / max(len(expected_steps), 1)
+    score = round(0.5 * (1.0 if diag_ok else 0.0) + 0.5 * order_score, 4)
+
+    payload["puntaje_visual_pasos"] = score
+    payload["retroalimentacion_visual"] = (
+        f"Diagnóstico visual: {'correcto' if diag_ok else 'incorrecto'} ({elapsed_sec:.1f}s). "
+        f"Orden de pasos: {matches}/{len(expected_steps)} correctos."
+    )
+    payload["motor_etapa_3"] = "Diagnóstico Visual MCQ + Orden de Pasos (35s)"
+    registrar_evaluacion_practica.invoke(json.dumps(payload, ensure_ascii=False))
+    return payload
+
+
+def evaluate_stage4_sjt(
+    vacancy_id: str,
+    postulacion_id: str,
+    sjt_answer: str,
+) -> dict:
+    """Evaluate Stage 4 (SJT engineering judgment) with ChatOllama + arnés or fallback."""
+    payload = _load_existing_practical(postulacion_id)
+    payload["vacante_id"] = vacancy_id
+
+    ok_sjt, msg_sjt = arnes_dominio(sjt_answer)
+    if not ok_sjt:
+        payload["puntaje_sjt"] = 0.0
+        payload["retroalimentacion_sjt"] = f"Bloqueado por arnés: {msg_sjt}"
+        payload["motor_etapa_4"] = "Arnés de Dominio"
+        registrar_evaluacion_practica.invoke(json.dumps(payload, ensure_ascii=False))
+        return payload
+
+    vacancy_context = consultar_vacante_rag.invoke(f"{vacancy_id}::calidad etica normas ingenieria")
+    skill_prompt = load_skill_prompt()
+    llm, model_name = get_chat_ollama()
+
+    score, feedback = _rubric_stage4(sjt_answer)
+    engine = "Rúbrica Local + Arnés"
+
+    if llm is not None:
+        prompt = (
+            f"Contexto de la vacante:\n{vacancy_context[:1200]}\n\n"
+            f"ETAPA 4 - Juicio Situacional (SJT): {sjt_answer}\n\n"
+            "Responde SOLO un JSON válido con las llaves: "
+            "puntaje_sjt (float 0..1), retroalimentacion_sjt (str)."
+        )
+        try:
+            resp = llm.invoke([("system", skill_prompt), ("human", prompt)])
+            parsed = _extract_json_block(str(resp.content))
+            if parsed and "puntaje_sjt" in parsed:
+                score = round(float(max(0.0, min(1.0, parsed["puntaje_sjt"]))), 4)
+                feedback = str(parsed.get("retroalimentacion_sjt", feedback))
+                engine = f"Agente Local ChatOllama ({model_name}) + skill_evaluador.md"
+        except Exception:
+            pass
+
+    payload["puntaje_sjt"] = score
+    payload["retroalimentacion_sjt"] = feedback
+    payload["motor_etapa_4"] = engine
+    registrar_evaluacion_practica.invoke(json.dumps(payload, ensure_ascii=False))
+    return payload
+
+
+def resolve_invited_candidate(
+    token: str = "",
+    email: str = "",
+    pin: str = "",
+) -> dict | None:
+    """Resolve an invited candidate privately by secret ?token= or exact email + PIN."""
+    clean_token = token.strip()
+    clean_email = email.strip().lower()
+    clean_pin = pin.strip()
+    if not clean_token and not (clean_email and clean_pin):
+        return None
+
+    for inv_path in sorted(VACANCIES_DIR.glob("*/invitaciones.json"), reverse=True):
+        vac_id = inv_path.parent.name
+        invitations = load_json_list(inv_path)
+        for inv in invitations:
+            if clean_token and inv.get("token") == clean_token:
+                inv.setdefault("vacante_id", vac_id)
+                return inv
+            if (
+                clean_email
+                and clean_pin
+                and inv.get("correo", "").strip().lower() == clean_email
+                and inv.get("pin", "").strip() == clean_pin
+            ):
+                inv.setdefault("vacante_id", vac_id)
+                return inv
+    return None
+
+
+def get_completed_stage_result(postulacion_id: str, score_field: str) -> dict | None:
+    """Return saved practical/SJT evaluation if the candidate already completed that stage."""
+    existing = _load_existing_practical(postulacion_id)
+    if score_field in existing:
+        return existing
+    return None
+
+
+def build_consolidated_board(vacancy_id: str, finalists_only: bool = True) -> list[dict]:
+    """Consolidate Stage 2 (TAM) and Stages 3-4 (Agent) into Stage 5 final verdict table."""
+    index_entries = load_json_list(INDEX_PATH)
+    rows: list[dict] = []
+    for entry in index_entries:
+        if entry.get("vacante_id") != vacancy_id:
+            continue
+        post_dir = DATA_DIR / "postulaciones" / entry["postulacion_id"]
+        tam_path = post_dir / "evaluacion_tam.json"
+        prac_path = post_dir / "evaluacion_practica.json"
+
+        tam = json.loads(tam_path.read_text(encoding="utf-8")) if tam_path.is_file() else {}
+        prac = json.loads(prac_path.read_text(encoding="utf-8")) if prac_path.is_file() else {}
+
+        afinidad = float(tam.get("afinidad", 0.0))
+        incertidumbre = float(tam.get("incertidumbre", 0.0))
+        p_prac = prac.get("puntaje_practico")
+        p_sjt = prac.get("puntaje_sjt")
+
+        if p_prac is not None and p_sjt is not None:
+            score_final = 0.40 * afinidad + 0.35 * float(p_prac) + 0.25 * float(p_sjt)
+            if score_final >= 0.70 and float(p_prac) >= 0.60 and float(p_sjt) >= 0.60:
+                veredicto_final = "Recomendado para Contratación"
+            elif score_final >= 0.55 and float(p_prac) >= 0.50 and float(p_sjt) >= 0.50:
+                veredicto_final = "Entrevista Técnica"
+            else:
+                veredicto_final = "No Avanza"
+        else:
+            score_final = afinidad
+            veredicto_final = tam.get("veredicto_filtro_1", "pendiente")
+
+        if finalists_only and veredicto_final not in ("Recomendado para Contratación", "Entrevista Técnica"):
+            continue
+
+        rows.append(
+            {
+                "postulacion_id": entry["postulacion_id"],
+                "Candidato": entry.get("nombre", ""),
+                "Correo": entry.get("correo", "") or "—",
+                "Teléfono": entry.get("telefono", "") or "—",
+                "Nota ML (%)": round(afinidad * 100, 1),
+                "Incertidumbre": round(incertidumbre, 3),
+                "Diagnóstico Práctico (%)": round(float(p_prac) * 100, 1) if p_prac is not None else None,
+                "Criterio y Ética SJT (%)": round(float(p_sjt) * 100, 1) if p_sjt is not None else None,
+                "Score Global (%)": round(score_final * 100, 1),
+                "Veredicto Final": veredicto_final,
+                "Trampa Entrevista": prac.get("pregunta_trampa_entrevista", "—"),
+            }
+        )
+
+    rows.sort(key=lambda r: r["Score Global (%)"], reverse=True)
+    return rows

@@ -1,0 +1,9 @@
+{
+  "vacante_id": "vac_20261206_213002_9c03",
+  "cargo": "ingeniero de sistemas y gestion de proyectos",
+  "estado": "activa",
+  "fecha_creacion": "2026-12-06T21:30:03",
+  "umbral_minimo": 0.6,
+  "duplicados_omitidos": 1,
+  "ruta_md": "data/vacantes/vac_20261206_213002_9c03/vacante.md"
+}

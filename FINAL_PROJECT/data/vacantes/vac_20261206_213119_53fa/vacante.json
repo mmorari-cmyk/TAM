@@ -1,0 +1,9 @@
+{
+  "vacante_id": "vac_20261206_213119_53fa",
+  "cargo": "manteniemiento industrial",
+  "estado": "activa",
+  "fecha_creacion": "2026-12-06T21:31:20",
+  "umbral_minimo": 0.6,
+  "duplicados_omitidos": 16,
+  "ruta_md": "data/vacantes/vac_20261206_213119_53fa/vacante.md"
+}

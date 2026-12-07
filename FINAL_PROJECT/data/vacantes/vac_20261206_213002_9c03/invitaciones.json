@@ -1,0 +1,14 @@
+[
+  {
+    "postulacion_id": "post_20261206_213939_1e04",
+    "vacante_id": "vac_20261206_213002_9c03",
+    "nombre": "Datos Personales.",
+    "correo": "ing.yampaz@gmail.com",
+    "pin": "709331",
+    "token": "QgBvYzGx0V-x39yE",
+    "veredicto_filtro_1": "aprobado_filtro_1",
+    "link_evaluacion": "http://localhost:8501/3_Evaluacion_Candidato?token=QgBvYzGx0V-x39yE",
+    "estado_envio": "simulado_local",
+    "fecha_envio": "2026-12-06T21:43:09"
+  }
+]
