@@ -1,9 +1,9 @@
 {
   "persisted": true,
   "loaded_from_disk": false,
-  "source": "Sintético (respaldo)",
-  "n_samples": 800,
-  "keras_val_accuracy": 0.8188,
-  "rf_val_accuracy": 0.9563,
-  "trained_at": "2026-12-06 20:55:38"
+  "source": "UpdatedResumeDataSet.csv",
+  "n_samples": 600,
+  "keras_val_accuracy": 0.9333,
+  "rf_val_accuracy": 0.925,
+  "trained_at": "2026-12-07 09:46:40"
 }
