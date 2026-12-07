@@ -14,6 +14,7 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 from sklearn.decomposition import TruncatedSVD
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.metrics import roc_auc_score
 from sklearn.metrics.pairwise import cosine_similarity
 from sklearn.model_selection import train_test_split
 
@@ -235,6 +236,12 @@ def _build_vacancy_chroma_index(
         return None
 
 
+def _term_in_text(term: str, text_lower: str) -> bool:
+    """Check whether a keyword appears as a standalone token in lowercased text."""
+    pattern = rf"(?<![A-Za-zÀ-ÿ0-9_+#]){re.escape(term)}(?![A-Za-zÀ-ÿ0-9_+#])"
+    return bool(re.search(pattern, text_lower))
+
+
 def _score_candidate_against_vacancy(
     cv_md: str,
     sim_global_val: float,
@@ -245,8 +252,8 @@ def _score_candidate_against_vacancy(
 ) -> tuple[list[float], dict]:
     """Compute the 4 normalized features and base XAI dictionary for one CV."""
     cv_lower = cv_md.lower()
-    matched = [t for t in vacancy_terms if t in cv_lower]
-    missing = [t for t in vacancy_terms if t not in cv_lower]
+    matched = [t for t in vacancy_terms if _term_in_text(t, cv_lower)]
+    missing = [t for t in vacancy_terms if not _term_in_text(t, cv_lower)]
 
     global_score = float(np.clip(sim_global_val, 0.0, 1.0))
     block_score = float(np.clip(np.mean(sim_blocks_row), 0.0, 1.0))
@@ -441,6 +448,8 @@ def load_or_train_models(force_retrain: bool = False) -> tuple[object, RandomFor
         verbose=0,
     )
     _, keras_val_acc = keras_model.evaluate(x_val, y_val, verbose=0)
+    keras_val_probs = keras_model.predict(x_val, verbose=0).ravel()
+    keras_val_auc = float(roc_auc_score(y_val, keras_val_probs))
 
     rf_model = RandomForestClassifier(
         n_estimators=50,
@@ -450,6 +459,8 @@ def load_or_train_models(force_retrain: bool = False) -> tuple[object, RandomFor
     )
     rf_model.fit(x_train, y_train.astype(int))
     rf_val_acc = float(rf_model.score(x_val, y_val.astype(int)))
+    rf_val_probs = rf_model.predict_proba(x_val)[:, 1]
+    rf_val_auc = float(roc_auc_score(y_val.astype(int), rf_val_probs))
 
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
     keras_model.save(KERAS_MODEL_PATH)
@@ -461,7 +472,9 @@ def load_or_train_models(force_retrain: bool = False) -> tuple[object, RandomFor
         "source": source_name,
         "n_samples": int(len(x_data)),
         "keras_val_accuracy": round(float(keras_val_acc), 4),
+        "keras_val_auc": round(keras_val_auc, 4),
         "rf_val_accuracy": round(rf_val_acc, 4),
+        "rf_val_auc": round(rf_val_auc, 4),
         "trained_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     }
     save_json(MODEL_META_PATH, meta)
@@ -512,6 +525,23 @@ def _build_xai_recommendation(
             f"Mencionás **{matched[0]}** en tu hoja de vida: ¿qué rol técnico específico cumpliste y cómo validaste los resultados?"
         )
     return diagnosis, questions
+
+
+def classify_stage2_verdict(
+    affinity: float,
+    uncertainty: float,
+    threshold: float,
+    unc_cutoff: float,
+) -> tuple[str, bool]:
+    """Classify Stage 2 verdict from affinity and RF uncertainty without discarding high-affinity uncertain CVs."""
+    uncertainty_high = uncertainty >= unc_cutoff
+    medium_threshold = max(threshold - 0.05, 0.45)
+
+    if affinity >= threshold and not uncertainty_high:
+        return "aprobado_filtro_1", False
+    if affinity >= medium_threshold and uncertainty_high:
+        return "pasa_por_incertidumbre", True
+    return "descartado_filtro_1", uncertainty_high
 
 
 def evaluate_vacancy_candidates(vacancy_id: str) -> tuple[list[dict], str]:
@@ -600,15 +630,12 @@ def evaluate_vacancy_candidates(vacancy_id: str) -> tuple[list[dict], str]:
         affinity = float(np.clip(keras_probs[idx], 0.0, 1.0))
         uncertainty = float(np.clip(rf_uncertainty[idx], 0.0, 1.0))
 
-        uncertainty_high = uncertainty >= unc_cutoff
-        medium_threshold = max(threshold - 0.05, 0.45)
-
-        if affinity >= threshold and not uncertainty_high:
-            verdict = "aprobado_filtro_1"
-        elif medium_threshold <= affinity < threshold and uncertainty_high:
-            verdict = "pasa_por_incertidumbre"
-        else:
-            verdict = "descartado_filtro_1"
+        verdict, uncertainty_high = classify_stage2_verdict(
+            affinity=affinity,
+            uncertainty=uncertainty,
+            threshold=threshold,
+            unc_cutoff=unc_cutoff,
+        )
 
         diagnosis, suggested_questions = _build_xai_recommendation(
             affinity=affinity,

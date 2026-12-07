@@ -11,6 +11,7 @@ from langchain_ollama import ChatOllama, OllamaEmbeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from etapas.etapa_1_ingesta import DATA_DIR, INDEX_PATH, VACANCIES_DIR, load_json_list, save_json
+from etapas.etapa_2_modelo_ml import _get_ollama_embeddings, _read_gemini_api_key
 
 SKILL_PATH = Path(__file__).resolve().parent.parent / "skill_evaluador.md"
 RESOURCES_DIR = DATA_DIR / "recursos"
@@ -233,19 +234,6 @@ def render_diagnostic_svg(case_data: dict, vacancy_id: str) -> Path:
     return out_svg
 
 
-def _read_gemini_api_key() -> str:
-    """Read GEMINI_API_KEY or GOOGLE_API_KEY from environment or Streamlit secrets."""
-    key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
-    if not key:
-        try:
-            import streamlit as st
-
-            key = str(st.secrets.get("GEMINI_API_KEY", "") or st.secrets.get("GOOGLE_API_KEY", ""))
-        except Exception:
-            key = ""
-    return key.strip()
-
-
 def get_chat_ollama(json_mode: bool = False, temperature: float = 0.1) -> tuple[object, str] | tuple[None, None]:
     """Return local ChatOllama if running, or cloud Gemini ChatGoogleGenerativeAI if API key is set."""
     try:
@@ -265,8 +253,14 @@ def get_chat_ollama(json_mode: bool = False, temperature: float = 0.1) -> tuple[
         try:
             from langchain_google_genai import ChatGoogleGenerativeAI
 
+            kwargs = {"response_mime_type": "application/json"} if json_mode else {}
             return (
-                ChatGoogleGenerativeAI(model="gemini-2.5-flash", google_api_key=api_key, temperature=temperature),
+                ChatGoogleGenerativeAI(
+                    model="gemini-2.5-flash",
+                    google_api_key=api_key,
+                    temperature=temperature,
+                    **kwargs,
+                ),
                 "Gemini 2.5 Flash (Cloud)",
             )
         except Exception:
@@ -305,15 +299,12 @@ def consultar_vacante_rag(query_y_vacante: str) -> str:
     splitter = RecursiveCharacterTextSplitter(chunk_size=600, chunk_overlap=80)
     chunks = [c.strip() for c in splitter.split_text(vacancy_md) if len(c.strip()) > 20]
     try:
-        import ollama
-
-        available = [m.model for m in getattr(ollama.list(), "models", [])]
-        embed_model = next((m for m in available if "nomic" in m or "embed" in m), None)
-        if embed_model and chunks:
+        embedder, _ = _get_ollama_embeddings()
+        if embedder is not None and chunks:
             docs = [Document(page_content=c, metadata={"bloque": i + 1}) for i, c in enumerate(chunks)]
             db = Chroma.from_documents(
                 documents=docs,
-                embedding=OllamaEmbeddings(model=embed_model),
+                embedding=embedder,
                 collection_name=f"sjt_{vacancy_id}",
             )
             hits = db.similarity_search(query, k=min(3, len(chunks)))
