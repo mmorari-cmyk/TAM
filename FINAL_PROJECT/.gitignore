@@ -5,5 +5,4 @@ __pycache__/
 .streamlit/secrets.toml
 data/postulaciones/
 data/recursos/
-documentacion/hojas_de_vida_400_pdf/
 documentacion/hoja-vida-.pdf
