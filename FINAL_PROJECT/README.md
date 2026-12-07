@@ -35,20 +35,15 @@ FINAL_PROJECT/
 
 En entorno local el sistema usa **Ollama** (`nomic-embed-text` para embeddings y `llama3.2:1b` para traducción bilingüe, casos visuales y preguntas).
 
+**Cada vez que reinicies tu computador**, corré estas 3 líneas para prender el servidor local y abrir `http://localhost:8501`:
+
 ```bash
-# 1. Levantar el servicio de Ollama
 sudo systemctl start ollama
-ollama list
-
-# 2. Instalar dependencias en tu entorno virtual
-cd /home/nathalia/Documentos/PROYECTO-FINAL_TAM
-pip install -r requirements.txt
-
-# 3. Ejecutar la aplicación Streamlit
-streamlit run app.py
+source /home/nathalia/.venvs/tam_rag/bin/activate
+cd /home/nathalia/Documentos/PROYECTO-FINAL_TAM && streamlit run app.py
 ```
 
-La app quedará disponible en `http://localhost:8501`.
+*(Solo la primera vez en un computador nuevo instalás dependencias con `pip install -r requirements.txt` después de activar el entorno virtual).*
 
 ---
 
