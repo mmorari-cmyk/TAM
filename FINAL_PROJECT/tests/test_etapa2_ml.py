@@ -1,4 +1,5 @@
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -9,6 +10,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from etapas.etapa_2_modelo_ml import (
+    _embed_with_cache,
     _score_candidate_against_vacancy,
     _term_in_text,
     classify_stage2_verdict,
@@ -83,6 +85,27 @@ class TestStage2VerdictAndFeatures(unittest.TestCase):
         self.assertEqual(vectors.shape[0], 3)
         self.assertGreaterEqual(vectors.shape[1], 2)
         self.assertIn("TF-IDF", backend)
+
+    def test_embed_with_cache_avoids_reembedding_cached_texts(self) -> None:
+        class _CountingEmbedder:
+            def __init__(self) -> None:
+                self.calls: list[list[str]] = []
+
+            def embed_documents(self, docs: list[str]) -> list[list[float]]:
+                self.calls.append(docs)
+                return [[float(len(d)), 1.0] for d in docs]
+
+        embedder = _CountingEmbedder()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            cache_file = Path(tmp_dir) / "embed_cache.joblib"
+            first = _embed_with_cache(["cv uno", "cv dos"], embedder, "nomic", cache_path=cache_file)
+            second = _embed_with_cache(["cv uno", "cv dos"], embedder, "nomic", cache_path=cache_file)
+            self.assertEqual(first, second)
+            self.assertEqual(len(embedder.calls), 1)
+            third = _embed_with_cache(["cv uno", "cv tres"], embedder, "nomic", cache_path=cache_file)
+            self.assertEqual(len(embedder.calls), 2)
+            self.assertEqual(embedder.calls[1], ["cv tres"])
+            self.assertEqual(len(third), 2)
 
 
 if __name__ == "__main__":

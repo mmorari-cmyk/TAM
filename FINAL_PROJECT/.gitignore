@@ -5,4 +5,5 @@ __pycache__/
 .streamlit/secrets.toml
 data/postulaciones/
 data/recursos/
+data/modelos/embed_cache.joblib
 documentacion/hoja-vida-.pdf

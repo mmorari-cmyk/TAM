@@ -1,4 +1,5 @@
 import csv
+import hashlib
 import json
 import os
 import re
@@ -25,6 +26,7 @@ MODELS_DIR = DATA_DIR / "modelos"
 KERAS_MODEL_PATH = MODELS_DIR / "keras_afinidad.keras"
 RF_MODEL_PATH = MODELS_DIR / "rf_incertidumbre.joblib"
 MODEL_META_PATH = MODELS_DIR / "model_meta.json"
+EMBED_CACHE_PATH = MODELS_DIR / "embed_cache.joblib"
 DATASET_CSV_PATH = Path(__file__).resolve().parent.parent / "documentacion" / "UpdatedResumeDataSet.csv"
 STOPWORDS_ES_EN = {
     "para", "como", "pero", "sobre", "entre", "desde", "hasta", "donde", "cuando",
@@ -173,7 +175,7 @@ def _get_ollama_embeddings() -> tuple[object, str] | tuple[None, None]:
                 (m for m in available if "nomic" in m or "embed" in m),
                 available[0],
             )
-            return OllamaEmbeddings(model=embed_model), embed_model
+            return OllamaEmbeddings(model=embed_model, client_kwargs={"timeout": 10.0}), embed_model
     except Exception:
         pass
 
@@ -191,6 +193,49 @@ def _get_ollama_embeddings() -> tuple[object, str] | tuple[None, None]:
     return None, None
 
 
+def _embed_with_cache(
+    texts: list[str],
+    embedder: object,
+    embed_model: str | None,
+    cache_path: Path = EMBED_CACHE_PATH,
+    max_chars: int = 2500,
+) -> list[list[float]] | None:
+    """Embed texts using a disk cache keyed by model and SHA-256 of truncated text."""
+    cache: dict[str, list[float]] = {}
+    if cache_path.is_file():
+        try:
+            loaded = joblib.load(cache_path)
+            if isinstance(loaded, dict):
+                cache = loaded
+        except Exception:
+            cache = {}
+
+    model_tag = embed_model or "embed"
+    truncated = [t[:max_chars] for t in texts]
+    keys = [f"{model_tag}::{hashlib.sha256(t.encode('utf-8')).hexdigest()}" for t in truncated]
+
+    missing_pairs: list[tuple[str, str]] = []
+    seen_missing: set[str] = set()
+    for key, text in zip(keys, truncated):
+        if key not in cache and key not in seen_missing:
+            seen_missing.add(key)
+            missing_pairs.append((key, text))
+
+    if missing_pairs:
+        new_vectors = embedder.embed_documents([text for _, text in missing_pairs])
+        if len(new_vectors) != len(missing_pairs):
+            return None
+        for (key, _), vec in zip(missing_pairs, new_vectors):
+            cache[key] = list(vec)
+        try:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            joblib.dump(cache, cache_path, compress=3)
+        except Exception:
+            pass
+
+    return [cache[key] for key in keys]
+
+
 def compute_semantic_vectors(
     texts: list[str],
     embedder: OllamaEmbeddings | None = None,
@@ -199,9 +244,8 @@ def compute_semantic_vectors(
     """Project Markdown texts into a metric space (OllamaEmbeddings or TF-IDF + SVD fallback)."""
     if embedder is not None:
         try:
-            truncated = [t[:6000] for t in texts]
-            vectors = embedder.embed_documents(truncated)
-            if len(vectors) == len(texts):
+            vectors = _embed_with_cache(texts, embedder, embed_model)
+            if vectors is not None and len(vectors) == len(texts):
                 return np.array(vectors, dtype=np.float32), f"ChromaDB + OllamaEmbeddings ({embed_model})"
         except Exception:
             pass
@@ -247,8 +291,7 @@ def _score_candidate_against_vacancy(
     sim_global_val: float,
     sim_blocks_row: np.ndarray,
     vacancy_terms: list[str],
-    chroma_db: Chroma | None = None,
-    n_blocks: int = 1,
+    vacancy_blocks: list[str] | None = None,
 ) -> tuple[list[float], dict]:
     """Compute the 4 normalized features and base XAI dictionary for one CV."""
     cv_lower = cv_md.lower()
@@ -261,15 +304,12 @@ def _score_candidate_against_vacancy(
     depth_score = float(np.clip(len(cv_md.split()) / 450.0, 0.0, 1.0))
 
     rag_blocks: list[str] = []
-    if chroma_db is not None:
-        try:
-            retrieved = chroma_db.similarity_search(cv_md[:1500], k=min(2, n_blocks))
-            rag_blocks = [
-                f"[Bloque {doc.metadata.get('bloque', '?')}] {doc.page_content[:180].strip()}..."
-                for doc in retrieved
-            ]
-        except Exception:
-            rag_blocks = []
+    if vacancy_blocks and len(sim_blocks_row) == len(vacancy_blocks):
+        top_indices = np.argsort(sim_blocks_row)[::-1][: min(2, len(vacancy_blocks))]
+        rag_blocks = [
+            f"[Bloque {int(b_idx) + 1}] {vacancy_blocks[int(b_idx)][:180].strip()}..."
+            for b_idx in top_indices
+        ]
 
     feature_vec = [global_score, block_score, term_coverage, depth_score]
     xai_item = {
@@ -292,7 +332,6 @@ def build_feature_matrix(
     vacancy_terms = _extract_key_terms(vacancy_md, limit=25)
     vacancy_blocks = _split_markdown_blocks(vacancy_md)
     embedder, embed_model = _get_ollama_embeddings()
-    chroma_db = _build_vacancy_chroma_index(vacancy_blocks, embedder)
 
     all_texts = [vacancy_md] + vacancy_blocks + candidate_mds
     vectors, backend_name = compute_semantic_vectors(all_texts, embedder, embed_model)
@@ -313,8 +352,7 @@ def build_feature_matrix(
             sim_global_val=float(sim_global[idx]),
             sim_blocks_row=sim_blocks[idx],
             vacancy_terms=vacancy_terms,
-            chroma_db=chroma_db,
-            n_blocks=len(vacancy_blocks),
+            vacancy_blocks=vacancy_blocks,
         )
         features.append(feat)
         xai_details.append(xai_item)

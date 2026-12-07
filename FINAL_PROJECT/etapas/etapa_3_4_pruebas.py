@@ -244,7 +244,16 @@ def get_chat_ollama(json_mode: bool = False, temperature: float = 0.1) -> tuple[
         chat_model = next((m for m in available if "embed" not in m and "nomic" not in m), None)
         if chat_model:
             kwargs = {"format": "json"} if json_mode else {}
-            return ChatOllama(model=chat_model, temperature=temperature, **kwargs), chat_model
+            return (
+                ChatOllama(
+                    model=chat_model,
+                    temperature=temperature,
+                    num_predict=240,
+                    client_kwargs={"timeout": 10.0},
+                    **kwargs,
+                ),
+                chat_model,
+            )
     except Exception:
         pass
 
