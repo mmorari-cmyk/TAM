@@ -47,22 +47,26 @@ cd /home/nathalia/Documentos/PROYECTO-FINAL_TAM && streamlit run app.py
 
 ---
 
-## 2. Ejecución Online (Streamlit Community Cloud + Gemini API)
+    ## 2. Ejecución Online (Streamlit Community Cloud + Gemini API)
+                                                                             
+    En la nube, como no corre Ollama local, la app detecta automáticamente
+    `GEMINI_API_KEY` (o usa sus respaldos locales determinísticos `TF-IDF +  
+    SVD` si no hay clave).                                                   
+    
+    1. Ir a https://share.streamlit.io → **Create app** → **Deploy a public
+    app from GitHub**.                                                       
+    2. Configurar:    
+       - **Repository:** `mmorari-cmyk/TAM`
+       - **Branch:** `main`
+       - **Main file path:** `FINAL_PROJECT/app.py`
+    3. En **App settings → Secrets**, agregar tu API key de Google AI Studio:
+       ```toml
+       GEMINI_API_KEY = "tu_api_key_aqui" 
+  
+  4. Guardar cambios (Save changes) y abrir el enlace público: finalproject-
+  6kolhfb6xjcixqxpzkvzfq.streamlit.app
+  https://finalproject-6kolhfb6xjcixqxpzkvzfq.streamlit.app/.
 
-En la nube, como no corre Ollama local, la app detecta automáticamente `GEMINI_API_KEY` (o usa sus respaldos locales determinísticos `TF-IDF + SVD` si no hay clave).
-
-1. Ir a [share.streamlit.io](https://share.streamlit.io) → **Create app** → **Deploy a public app from GitHub**.
-2. Configurar:
-   - **Repository:** `mmorari-cmyk/TAM`
-   - **Branch:** `main`
-   - **Main file path:** `FINAL_PROJECT/app.py`
-3. En **App settings → Secrets**, agregar tu API key de Google AI Studio:
-   ```toml
-   GEMINI_API_KEY = "tu_api_key_aqui"
-   ```
-4. Guardar cambios (*Save changes*) y abrir el enlace público `https://...streamlit.app`.
-
----
 
 ## 3. Flujo Git para Actualizar el Repositorio
 
