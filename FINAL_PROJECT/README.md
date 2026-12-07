@@ -40,6 +40,24 @@ FINAL_PROJECT/
 
 ---
 
+## ¿Cómo funciona el Modelo de IA? (Etapa 2)
+
+En lugar de leer las hojas de vida "a ojo", el sistema convierte cada CV y la vacante en **4 números** (entre `0` y `1`):
+
+1. **Similitud global:** qué tanto se parece el CV completo a la vacante (usando embeddings de Ollama en local o `TF-IDF + SVD` en la nube).
+2. **Similitud por secciones:** qué tanto coincide el CV con cada bloque o requisito específico de la vacante.
+3. **Cobertura de términos:** qué porcentaje de las palabras clave de la vacante aparecen en el CV.
+4. **Profundidad del CV:** qué tan detallado es el CV según su extensión (normalizado respecto a `450` palabras).
+
+Con esos 4 números trabajan **dos modelos entrenados** sobre `600` pares reales construidos a partir de `documentacion/UpdatedResumeDataSet.csv`:
+
+* **Red Neuronal (Keras — `keras_afinidad.keras`):** una red sencilla (`4 → 16 ReLU → Dropout 0.15 → 1 Sigmoide`) que predice la **probabilidad de afinidad** (`0%` a `100%`) para armar el ranking y filtrar quién supera el umbral mínimo (por defecto `70%`). *Accuracy de validación: `0.9333`.*
+* **Bosque Aleatorio (Random Forest — `rf_incertidumbre.joblib`):** `50` árboles de decisión (`max_depth=4`) que votan en paralelo para medir la **incertidumbre** (qué tanto discrepan entre sí). Si un candidato no alcanza el umbral pero tiene incertidumbre alta, no se descarta: pasa a la **Etapa 3** para demostrar su nivel en las pruebas prácticas. *Accuracy de validación: `0.925`.*
+
+Además, el módulo genera **explicabilidad (XAI)** mostrando qué requisitos cumplió el candidato, cuáles le faltaron y preguntas sugeridas para la entrevista.
+
+---
+
 ## 1. Ejecución en Local (con Ollama)
 
 En entorno local el sistema usa **Ollama** (`nomic-embed-text` para embeddings y `llama3.2:1b` para traducción bilingüe, casos visuales y preguntas).
