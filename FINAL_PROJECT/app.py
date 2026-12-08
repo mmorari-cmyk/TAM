@@ -19,7 +19,10 @@ def render_home_page() -> None:
 
     vacancies = load_all_vacancies()
     active_count = sum(1 for v in vacancies if v.get("estado") == "activa")
-    total_apps = len(load_json_list(INDEX_PATH))
+    valid_vacancy_ids = {v.get("vacante_id") for v in vacancies}
+    total_apps = sum(
+        1 for e in load_json_list(INDEX_PATH) if e.get("vacante_id") in valid_vacancy_ids
+    )
 
     col1, col2, col3 = st.columns(3)
     col1.metric("Vacantes Activas", active_count)

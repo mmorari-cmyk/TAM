@@ -8,7 +8,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from etapas import etapa_3_4_pruebas, invitaciones
+from etapas import etapa_1_ingesta, etapa_3_4_pruebas, invitaciones
 
 
 class TestInvitationsAndStage3Fixes(unittest.TestCase):
@@ -51,6 +51,38 @@ class TestInvitationsAndStage3Fixes(unittest.TestCase):
                     elapsed_sec=10.0,
                 )
             self.assertEqual(result["puntaje_visual_pasos"], 0.0)
+
+    def test_delete_vacancy_removes_linked_and_orphaned_applications(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            data_dir = Path(tmp_dir)
+            vac_dir = data_dir / "vacantes"
+            apps_dir = data_dir / "postulaciones"
+            index_path = apps_dir / "index.json"
+
+            (vac_dir / "vac_1").mkdir(parents=True)
+            (vac_dir / "vac_1" / "vacante.json").write_text('{"vacante_id": "vac_1"}', encoding="utf-8")
+            (apps_dir / "post_1").mkdir(parents=True)
+            (apps_dir / "post_1" / "perfil.json").write_text('{"vacante_id": "vac_1"}', encoding="utf-8")
+            (apps_dir / "post_orphan").mkdir(parents=True)
+            (apps_dir / "post_orphan" / "perfil.json").write_text('{"vacante_id": "vac_gone"}', encoding="utf-8")
+            etapa_1_ingesta.save_json(
+                index_path,
+                [
+                    {"postulacion_id": "post_1", "vacante_id": "vac_1"},
+                    {"postulacion_id": "post_orphan", "vacante_id": "vac_gone"},
+                ],
+            )
+
+            with patch.object(etapa_1_ingesta, "VACANCIES_DIR", vac_dir), patch.object(
+                etapa_1_ingesta, "APPLICATIONS_DIR", apps_dir
+            ), patch.object(etapa_1_ingesta, "INDEX_PATH", index_path):
+                etapa_1_ingesta.delete_vacancy_and_applications("vac_1")
+                remaining = etapa_1_ingesta.load_json_list(index_path)
+
+            self.assertFalse((vac_dir / "vac_1").exists())
+            self.assertFalse((apps_dir / "post_1").exists())
+            self.assertFalse((apps_dir / "post_orphan").exists())
+            self.assertEqual(remaining, [])
 
 
 if __name__ == "__main__":

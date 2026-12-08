@@ -354,7 +354,10 @@ def main() -> None:
 
     all_vacancies = load_all_vacancies()
     active_count = sum(1 for v in all_vacancies if v.get("estado") == "activa")
-    total_cvs = len(load_json_list(INDEX_PATH))
+    valid_vacancy_ids = {v.get("vacante_id") for v in all_vacancies}
+    total_cvs = sum(
+        1 for e in load_json_list(INDEX_PATH) if e.get("vacante_id") in valid_vacancy_ids
+    )
     m1, m2, m3 = st.columns(3)
     m1.metric("Vacantes Activas", active_count)
     m2.metric("Vacantes Totales", len(all_vacancies))

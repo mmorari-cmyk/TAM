@@ -231,6 +231,46 @@ def save_application_record(
     }
 
 
+def prune_orphaned_applications() -> int:
+    """Remove index entries and post_* folders whose vacancy no longer exists."""
+    existing_vacancies = {
+        path.parent.name
+        for path in VACANCIES_DIR.glob("*/vacante.json")
+    } if VACANCIES_DIR.exists() else set()
+
+    index_entries = load_json_list(INDEX_PATH)
+    kept_entries: list[dict] = []
+    removed = 0
+    for entry in index_entries:
+        if entry.get("vacante_id") in existing_vacancies:
+            kept_entries.append(entry)
+        else:
+            removed += 1
+            post_id = entry.get("postulacion_id", "")
+            if post_id:
+                app_folder = APPLICATIONS_DIR / post_id
+                if app_folder.exists():
+                    shutil.rmtree(app_folder)
+
+    if APPLICATIONS_DIR.exists():
+        for app_folder in APPLICATIONS_DIR.glob("post_*"):
+            if not app_folder.is_dir():
+                continue
+            perfil_path = app_folder / "perfil.json"
+            if perfil_path.is_file():
+                try:
+                    vac_id = json.loads(perfil_path.read_text(encoding="utf-8")).get("vacante_id")
+                except Exception:
+                    vac_id = None
+                if vac_id not in existing_vacancies:
+                    shutil.rmtree(app_folder)
+                    removed += 1
+
+    if removed or len(kept_entries) != len(index_entries):
+        save_json(INDEX_PATH, kept_entries)
+    return removed
+
+
 def delete_vacancy_and_applications(vacancy_id: str) -> None:
     """Delete a vacancy folder and all candidate applications linked to it."""
     vacancy_folder = VACANCIES_DIR / vacancy_id
@@ -241,9 +281,12 @@ def delete_vacancy_and_applications(vacancy_id: str) -> None:
     kept_entries: list[dict] = []
     for entry in index_entries:
         if entry.get("vacante_id") == vacancy_id:
-            app_folder = APPLICATIONS_DIR / entry.get("postulacion_id", "")
-            if app_folder.exists():
-                shutil.rmtree(app_folder)
+            post_id = entry.get("postulacion_id", "")
+            if post_id:
+                app_folder = APPLICATIONS_DIR / post_id
+                if app_folder.exists():
+                    shutil.rmtree(app_folder)
         else:
             kept_entries.append(entry)
     save_json(INDEX_PATH, kept_entries)
+    prune_orphaned_applications()
