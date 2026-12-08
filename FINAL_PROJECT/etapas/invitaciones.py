@@ -55,14 +55,27 @@ def dispatch_stage2_invitations(
         and e.get("correo", "").strip()
     ]
     smtp_cfg = _get_smtp_config()
+    existing_by_post = {
+        inv["postulacion_id"]: inv
+        for inv in load_invitations(vacancy_id)
+        if inv.get("postulacion_id")
+    }
     invitations: list[dict] = []
 
     for item in eligible:
         post_id = item["postulacion_id"]
         email = item["correo"].strip()
-        pin = f"{secrets.randbelow(900000) + 100000}"
-        token = secrets.token_urlsafe(12)
-        link_eval = f"{BASE_APP_URL}/3_Etapa_3_4_Pruebas?token={token}"
+        prev = existing_by_post.get(post_id)
+        same_email = bool(prev and prev.get("correo", "").strip().lower() == email.lower())
+
+        if same_email and prev.get("pin") and prev.get("token"):
+            pin = prev["pin"]
+            token = prev["token"]
+        else:
+            pin = f"{secrets.randbelow(900000) + 100000}"
+            token = secrets.token_urlsafe(12)
+
+        link_eval = f"{BASE_APP_URL}/Etapa_3_4_Pruebas?token={token}"
 
         subject = f"Invitación a Evaluación Técnica y SJT — {vacancy_title}"
         body = (
@@ -72,10 +85,15 @@ def dispatch_stage2_invitations(
             f"Si ingresas manualmente, usa tu correo y este PIN de verificación: {pin}\n"
         )
 
-        if smtp_cfg is not None:
+        if same_email and prev.get("estado_envio") == "enviado_smtp":
+            status = "enviado_smtp"
+            sent_at = prev.get("fecha_envio", datetime.now().isoformat(timespec="seconds"))
+        elif smtp_cfg is not None:
             _, status = _send_smtp_email(smtp_cfg, email, subject, body)
+            sent_at = datetime.now().isoformat(timespec="seconds")
         else:
             status = "simulado_local"
+            sent_at = datetime.now().isoformat(timespec="seconds")
 
         invitations.append(
             {
@@ -88,7 +106,7 @@ def dispatch_stage2_invitations(
                 "veredicto_filtro_1": item.get("veredicto_filtro_1", ""),
                 "link_evaluacion": link_eval,
                 "estado_envio": status,
-                "fecha_envio": datetime.now().isoformat(timespec="seconds"),
+                "fecha_envio": sent_at,
             }
         )
 

@@ -87,7 +87,7 @@ def main() -> None:
         }
         for e in evaluations
     ]
-    st.dataframe(table_rows, use_container_width=True, hide_index=True)
+    st.dataframe(table_rows, width="stretch", hide_index=True)
 
     st.subheader("Explicabilidad (XAI) por Candidato")
     preview_map = {f"{e['nombre']} ({round(e['afinidad'] * 100, 1)}%)": e for e in evaluations[:50]}
@@ -121,7 +121,7 @@ def main() -> None:
             }
             for inv in invitations
         ]
-        st.dataframe(inv_rows, use_container_width=True, hide_index=True)
+        st.dataframe(inv_rows, width="stretch", hide_index=True)
 
 
 if __name__ == "__main__":

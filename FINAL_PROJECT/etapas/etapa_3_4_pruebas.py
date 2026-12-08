@@ -311,9 +311,11 @@ def consultar_vacante_rag(query_y_vacante: str) -> str:
         embedder, _ = _get_ollama_embeddings()
         if embedder is not None and chunks:
             docs = [Document(page_content=c, metadata={"bloque": i + 1}) for i, c in enumerate(chunks)]
+            chunk_ids = [f"{vacancy_id}_chunk_{i}" for i in range(len(chunks))]
             db = Chroma.from_documents(
                 documents=docs,
                 embedding=embedder,
+                ids=chunk_ids,
                 collection_name=f"sjt_{vacancy_id}",
             )
             hits = db.similarity_search(query, k=min(3, len(chunks)))
@@ -751,18 +753,19 @@ def evaluate_stage3_practical(
     trap_context = case_info.get("contexto_trampa", "el incidente de la vacante")
     diag_opts = case_info.get("diagnostico_opciones", {})
     correct_opt = case_info.get("diagnostico_correcto", "A")
-    chosen_text = diag_opts.get(diag_answer, diag_answer)
+    diag_clean = (diag_answer or "").strip()
+    chosen_text = diag_opts.get(diag_clean, diag_clean)
 
     payload = _load_existing_practical(postulacion_id)
     payload["vacante_id"] = vacancy_id
     payload["tiempo_visual_seg"] = round(elapsed_sec, 1)
     payload["orden_pasos"] = steps_order
-    payload["diagnostico_visual_respuesta"] = f"{diag_answer}: {chosen_text}".strip(": ")
+    payload["diagnostico_visual_respuesta"] = f"{diag_clean}: {chosen_text}".strip(": ")
     payload["pregunta_trampa_entrevista"] = _build_interview_trap_question(
         chosen_text, steps_order, trap_context=trap_context
     )
 
-    if elapsed_sec > STAGE3_TIME_LIMIT_SEC or not diag_answer.strip():
+    if elapsed_sec > STAGE3_TIME_LIMIT_SEC or not diag_clean:
         payload["puntaje_visual_pasos"] = 0.0
         payload["retroalimentacion_visual"] = (
             f"Diagnóstico visual descartado por tiempo ({elapsed_sec:.1f}s > 35s) o sin respuesta."
@@ -771,7 +774,7 @@ def evaluate_stage3_practical(
         registrar_evaluacion_practica.invoke(json.dumps(payload, ensure_ascii=False))
         return payload
 
-    diag_ok = diag_answer.strip() == correct_opt
+    diag_ok = diag_clean == correct_opt
     matches = sum(1 for a, b in zip(steps_order, expected_steps) if a == b)
     order_score = matches / max(len(expected_steps), 1)
     score = round(0.5 * (1.0 if diag_ok else 0.0) + 0.5 * order_score, 4)

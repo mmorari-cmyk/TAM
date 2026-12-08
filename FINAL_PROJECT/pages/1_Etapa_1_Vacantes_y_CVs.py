@@ -114,11 +114,11 @@ def _render_registered_vacancies() -> None:
             )
             next_status = "cerrada" if is_active else "activa"
             button_label = "Cerrar" if is_active else "Reabrir"
-            if col_action.button(button_label, key=f"toggle_{vacancy['vacante_id']}", use_container_width=True):
+            if col_action.button(button_label, key=f"toggle_{vacancy['vacante_id']}", width="stretch"):
                 vacancy["estado"] = next_status
                 save_json(VACANCIES_DIR / vacancy["vacante_id"] / "vacante.json", vacancy)
                 st.rerun()
-            if col_delete.button("Eliminar", key=f"delete_{vacancy['vacante_id']}", use_container_width=True):
+            if col_delete.button("Eliminar", key=f"delete_{vacancy['vacante_id']}", width="stretch"):
                 delete_vacancy_and_applications(vacancy["vacante_id"])
                 st.rerun()
 
@@ -129,13 +129,19 @@ def process_pdf_items(pdf_items: list[tuple[str, bytes]], vacancy_id: str) -> No
     processed_rows: list[dict] = []
     skipped_duplicates = 0
     skipped_no_email = 0
+    failed_pdfs = 0
 
     progress = st.progress(0, text="Extrayendo información de las hojas de vida...")
     total = len(pdf_items)
 
     for idx, (filename, pdf_bytes) in enumerate(pdf_items, start=1):
-        markdown_text = convert_pdf_bytes_to_markdown(pdf_bytes)
-        metadata = extract_candidate_metadata(markdown_text, Path(filename).stem, pdf_bytes=pdf_bytes)
+        try:
+            markdown_text = convert_pdf_bytes_to_markdown(pdf_bytes)
+            metadata = extract_candidate_metadata(markdown_text, Path(filename).stem, pdf_bytes=pdf_bytes)
+        except Exception:
+            failed_pdfs += 1
+            progress.progress(idx / total, text=f"Procesando {idx}/{total} hojas de vida...")
+            continue
 
         if not metadata.get("correo"):
             skipped_no_email += 1
@@ -164,9 +170,10 @@ def process_pdf_items(pdf_items: list[tuple[str, bytes]], vacancy_id: str) -> No
         f"Se procesaron {len(processed_rows)} hojas de vida. "
         f"Duplicados omitidos: {skipped_duplicates}. "
         f"Descartados sin correo: {skipped_no_email}."
+        + (f" PDFs con error de lectura: {failed_pdfs}." if failed_pdfs else "")
     )
     if processed_rows:
-        st.dataframe(processed_rows[:25], use_container_width=True, hide_index=True)
+        st.dataframe(processed_rows[:25], width="stretch", hide_index=True)
 
 
 def render_boss_received_applications() -> None:
@@ -211,7 +218,7 @@ def render_boss_received_applications() -> None:
         }
         for e in filtered
     ]
-    st.dataframe(table_rows, use_container_width=True, hide_index=True)
+    st.dataframe(table_rows, width="stretch", hide_index=True)
 
 
 def extract_pdfs_from_uploads(uploaded_files: list) -> list[tuple[str, bytes]]:

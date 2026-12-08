@@ -239,7 +239,7 @@ def _render_visual_diagnosis_block(vacancy_id: str, post_id: str) -> None:
     _render_visual_timer(vacancy_id, post_id)
     st.caption(f"Generador del caso: **{st.session_state.get(engine_key, 'Local')}**")
     svg_path = render_diagnostic_svg(case_data, f"{vacancy_id}_{post_id}")
-    st.image(str(svg_path), caption="Diagrama técnico del incidente — Basado en la vacante", use_container_width=True)
+    st.image(str(svg_path), caption="Diagrama técnico del incidente — Basado en la vacante", width="stretch")
 
     shuffled_default = list(reversed(case_data.get("pasos_correctos", [])))
     diag_opts = case_data.get("diagnostico_opciones", {})
@@ -273,7 +273,7 @@ def _render_visual_diagnosis_block(vacancy_id: str, post_id: str) -> None:
         evaluate_stage3_practical(
             vacancy_id=vacancy_id,
             postulacion_id=post_id,
-            diag_answer=diag_choice,
+            diag_answer=diag_choice or "",
             steps_order=chosen_steps,
             elapsed_sec=elapsed,
             case_data=saved_case,

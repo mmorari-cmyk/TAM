@@ -8,7 +8,6 @@ from pathlib import Path
 
 import joblib
 import numpy as np
-from langchain_chroma import Chroma
 from langchain_core.documents import Document
 from langchain_ollama import ChatOllama, OllamaEmbeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -257,27 +256,6 @@ def compute_semantic_vectors(
         svd = TruncatedSVD(n_components=n_components, random_state=42)
         return svd.fit_transform(tfidf_matrix), "Proyección Semántica (TF-IDF + SVD · Respaldo local)"
     return tfidf_matrix.toarray(), "TF-IDF Vectorizado (Respaldo local)"
-
-
-def _build_vacancy_chroma_index(
-    vacancy_blocks: list[str],
-    embedder: OllamaEmbeddings | None,
-) -> Chroma | None:
-    """Index vacancy chunks in an in-memory Chroma vector store when Ollama is active."""
-    if embedder is None:
-        return None
-    try:
-        docs = [
-            Document(page_content=block, metadata={"bloque": idx + 1})
-            for idx, block in enumerate(vacancy_blocks)
-        ]
-        return Chroma.from_documents(
-            documents=docs,
-            embedding=embedder,
-            collection_name="tam_vacante_activa",
-        )
-    except Exception:
-        return None
 
 
 def _term_in_text(term: str, text_lower: str) -> bool:
