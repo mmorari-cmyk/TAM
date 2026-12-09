@@ -182,8 +182,8 @@ def _get_ollama_embeddings() -> tuple[object, str] | tuple[None, None]:
             from langchain_google_genai import GoogleGenerativeAIEmbeddings
 
             return (
-                GoogleGenerativeAIEmbeddings(model="models/text-embedding-004", google_api_key=api_key),
-                "Gemini text-embedding-004",
+                GoogleGenerativeAIEmbeddings(model="models/gemini-embedding-001", google_api_key=api_key),
+                "Gemini gemini-embedding-001",
             )
         except Exception:
             pass
