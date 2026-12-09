@@ -11,9 +11,7 @@ import numpy as np
 from langchain_core.documents import Document
 from langchain_ollama import ChatOllama, OllamaEmbeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from sklearn.decomposition import TruncatedSVD
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics import roc_auc_score
 from sklearn.metrics.pairwise import cosine_similarity
 from sklearn.model_selection import train_test_split
@@ -240,22 +238,21 @@ def compute_semantic_vectors(
     embedder: OllamaEmbeddings | None = None,
     embed_model: str | None = None,
 ) -> tuple[np.ndarray, str]:
-    """Project Markdown texts into a metric space (OllamaEmbeddings or TF-IDF + SVD fallback)."""
-    if embedder is not None:
-        try:
-            vectors = _embed_with_cache(texts, embedder, embed_model)
-            if vectors is not None and len(vectors) == len(texts):
-                return np.array(vectors, dtype=np.float32), f"ChromaDB + OllamaEmbeddings ({embed_model})"
-        except Exception:
-            pass
+    """Project Markdown texts into a metric space using OllamaEmbeddings or Gemini embeddings."""
+    if embedder is None:
+        raise RuntimeError(
+            "No hay motor de embeddings disponible. Inicie Ollama localmente o configure GEMINI_API_KEY."
+        )
 
-    vectorizer = TfidfVectorizer(ngram_range=(1, 2), max_features=3000)
-    tfidf_matrix = vectorizer.fit_transform(texts)
-    n_components = min(64, tfidf_matrix.shape[0] - 1, tfidf_matrix.shape[1] - 1)
-    if n_components >= 2:
-        svd = TruncatedSVD(n_components=n_components, random_state=42)
-        return svd.fit_transform(tfidf_matrix), "Proyección Semántica (TF-IDF + SVD · Respaldo local)"
-    return tfidf_matrix.toarray(), "TF-IDF Vectorizado (Respaldo local)"
+    try:
+        vectors = _embed_with_cache(texts, embedder, embed_model)
+    except Exception as exc:
+        raise RuntimeError(f"Error al generar embeddings con {embed_model}: {exc}") from exc
+
+    if vectors is None or len(vectors) != len(texts):
+        raise RuntimeError(f"El motor de embeddings ({embed_model}) no devolvió vectores válidos.")
+
+    return np.array(vectors, dtype=np.float32), f"ChromaDB + OllamaEmbeddings ({embed_model})"
 
 
 def _term_in_text(term: str, text_lower: str) -> bool:
@@ -379,7 +376,7 @@ def _build_training_dataset_from_csv() -> tuple[np.ndarray, np.ndarray, str]:
         for neg_cv in negatives:
             pair_profiles.append((profile_text, vac_blocks, vac_terms, neg_cv, 0))
 
-    # Vectorize all unique texts once with TF-IDF + SVD for fast, reproducible offline training.
+    # Vectorize all unique texts once with the active embeddings backend for training.
     unique_texts: list[str] = []
     text_to_idx: dict[str, int] = {}
 
@@ -395,7 +392,8 @@ def _build_training_dataset_from_csv() -> tuple[np.ndarray, np.ndarray, str]:
             _register(b)
         _register(cv_text)
 
-    vectors, _ = compute_semantic_vectors(unique_texts, embedder=None, embed_model=None)
+    embedder, embed_model = _get_ollama_embeddings()
+    vectors, _ = compute_semantic_vectors(unique_texts, embedder, embed_model)
     x_rows: list[list[float]] = []
     y_rows: list[float] = []
 

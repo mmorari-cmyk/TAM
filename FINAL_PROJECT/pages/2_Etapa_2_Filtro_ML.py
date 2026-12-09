@@ -51,12 +51,17 @@ def main() -> None:
     st.caption(f"Umbral mínimo configurado por el Jefe para avanzar al Filtro 2: **{current_threshold}**")
 
     if st.button("Ejecutar Evaluación TAM (.md vs .md)", type="primary"):
-        with st.spinner("Calculando matriz X, afinidad en Keras e incertidumbre en Random Forest..."):
-            results, backend = evaluate_vacancy_candidates(vacancy_id)
-        if not results:
-            st.warning("No hay hojas de vida cargadas para esta vacante.")
+        try:
+            with st.spinner("Calculando matriz X, afinidad en Keras e incertidumbre en Random Forest..."):
+                results, backend = evaluate_vacancy_candidates(vacancy_id)
+        except RuntimeError as exc:
+            st.toast(f"Fallo en embeddings: {exc}", icon="⚠️")
+            st.error(f"No se pudo completar la evaluación porque falló el motor de embeddings: {exc}")
         else:
-            st.success(f"Evaluación completada para {len(results)} candidatos ({backend}).")
+            if not results:
+                st.warning("No hay hojas de vida cargadas para esta vacante.")
+            else:
+                st.success(f"Evaluación completada para {len(results)} candidatos ({backend}).")
 
     evaluations = load_saved_evaluations(vacancy_id)
     if not evaluations:

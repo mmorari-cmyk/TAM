@@ -75,16 +75,22 @@ class TestStage2VerdictAndFeatures(unittest.TestCase):
         self.assertEqual(xai["terminos_coincidentes"], ["python", "c++", "docker"])
         self.assertEqual(xai["terminos_faltantes"], ["go"])
 
-    def test_compute_semantic_vectors_tfidf_fallback(self) -> None:
+    def test_compute_semantic_vectors_requires_embedder(self) -> None:
         texts = [
             "Ingeniero de sistemas con experiencia en Python y ML",
             "Desarrollador Python con experiencia en modelos de aprendizaje",
-            "Contador público especialista en auditoría tributaria",
         ]
-        vectors, backend = compute_semantic_vectors(texts, embedder=None, embed_model=None)
-        self.assertEqual(vectors.shape[0], 3)
-        self.assertGreaterEqual(vectors.shape[1], 2)
-        self.assertIn("TF-IDF", backend)
+        with self.assertRaises(RuntimeError):
+            compute_semantic_vectors(texts, embedder=None, embed_model=None)
+
+    def test_compute_semantic_vectors_raises_when_embedder_fails(self) -> None:
+        class _FailingEmbedder:
+            def embed_documents(self, docs: list[str]) -> list[list[float]]:
+                raise ConnectionError("Ollama no responde")
+
+        with self.assertRaises(RuntimeError) as ctx:
+            compute_semantic_vectors(["texto único no cacheado 12345"], embedder=_FailingEmbedder(), embed_model="nomic")
+        self.assertIn("nomic", str(ctx.exception))
 
     def test_embed_with_cache_avoids_reembedding_cached_texts(self) -> None:
         class _CountingEmbedder:

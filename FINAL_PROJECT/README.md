@@ -44,7 +44,7 @@ FINAL_PROJECT/
 
 En lugar de leer las hojas de vida "a ojo", el sistema convierte cada CV y la vacante en **4 números** (entre `0` y `1`):
 
-1. **Similitud global:** qué tanto se parece el CV completo a la vacante (usando embeddings de Ollama en local o `TF-IDF + SVD` en la nube).
+1. **Similitud global:** qué tanto se parece el CV completo a la vacante (usando embeddings de Ollama en local o Gemini en la nube).
 2. **Similitud por secciones:** qué tanto coincide el CV con cada bloque o requisito específico de la vacante.
 3. **Cobertura de términos:** qué porcentaje de las palabras clave de la vacante aparecen en el CV.
 4. **Profundidad del CV:** qué tan detallado es el CV según su extensión (normalizado respecto a `450` palabras).
@@ -76,7 +76,7 @@ cd /home/nathalia/Documentos/PROYECTO-FINAL_TAM && streamlit run app.py
 
 ## 2. Ejecución Online (Streamlit Community Cloud + Gemini API)
 
-En la nube, como no corre Ollama local, la app detecta automáticamente `GEMINI_API_KEY` (o usa sus respaldos locales determinísticos `TF-IDF + SVD` si no hay clave).
+En la nube, como no corre Ollama local, la app detecta automáticamente `GEMINI_API_KEY` (y si ningún motor de embeddings está disponible o falla, muestra una notificación en pantalla).
 
 1. Ir a [share.streamlit.io](https://share.streamlit.io) → **Create app** → **Deploy a public app from GitHub**.
 2. Configurar:
