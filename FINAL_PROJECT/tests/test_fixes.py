@@ -144,6 +144,35 @@ class TestInvitationsAndStage3Fixes(unittest.TestCase):
         self.assertIn("autenticación de proyectos", svg_text)
         self.assertIn("Servicio Auth", svg_text)
 
+    def test_delete_application_and_no_categoria_origen(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            data_dir = Path(tmp_dir)
+            apps_dir = data_dir / "postulaciones"
+            index_path = data_dir / "index.json"
+            with patch.object(etapa_1_ingesta, "DATA_DIR", data_dir), patch.object(
+                etapa_1_ingesta, "APPLICATIONS_DIR", apps_dir
+            ), patch.object(etapa_1_ingesta, "INDEX_PATH", index_path):
+                entry = etapa_1_ingesta.save_application_record(
+                    vacancy_id="vac_1",
+                    markdown_text="# CV Test",
+                    metadata={
+                        "nombre": "Carlos Mejia",
+                        "correo": "carlos@example.com",
+                        "telefono": "3104567890",
+                        "enlace_portafolio": "",
+                    },
+                    source_type="pdf",
+                )
+                self.assertNotIn("categoria_origen", entry)
+                etapa_1_ingesta.save_json(index_path, [entry])
+                post_id = entry["postulacion_id"]
+                self.assertTrue((apps_dir / post_id).is_dir())
+
+                deleted = etapa_1_ingesta.delete_application(post_id)
+                self.assertTrue(deleted)
+                self.assertFalse((apps_dir / post_id).exists())
+                self.assertEqual(etapa_1_ingesta.load_json_list(index_path), [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -210,7 +210,6 @@ def save_application_record(
         "correo": metadata["correo"],
         "telefono": metadata["telefono"],
         "enlace_portafolio": metadata["enlace_portafolio"],
-        "categoria_origen": category,
         "fuente": source_type,
         "fecha_postulacion": timestamp,
         "estado": "ingestado",
@@ -224,7 +223,6 @@ def save_application_record(
         "nombre": metadata["nombre"],
         "correo": metadata["correo"],
         "telefono": metadata["telefono"],
-        "categoria_origen": category,
         "fuente": source_type,
         "fecha_postulacion": timestamp,
         "estado": "ingestado",
@@ -290,3 +288,26 @@ def delete_vacancy_and_applications(vacancy_id: str) -> None:
             kept_entries.append(entry)
     save_json(INDEX_PATH, kept_entries)
     prune_orphaned_applications()
+
+
+def delete_application(postulacion_id: str) -> bool:
+    """Delete one candidate application folder, its index entry, and any invitation."""
+    app_folder = APPLICATIONS_DIR / postulacion_id
+    existed = app_folder.exists()
+    if existed:
+        shutil.rmtree(app_folder)
+
+    index_entries = load_json_list(INDEX_PATH)
+    kept_entries = [e for e in index_entries if e.get("postulacion_id") != postulacion_id]
+    if len(kept_entries) != len(index_entries):
+        existed = True
+        save_json(INDEX_PATH, kept_entries)
+
+    invitations_path = DATA_DIR / "invitaciones.json"
+    if invitations_path.is_file():
+        inv_entries = load_json_list(invitations_path)
+        kept_inv = [i for i in inv_entries if i.get("postulacion_id") != postulacion_id]
+        if len(kept_inv) != len(inv_entries):
+            save_json(invitations_path, kept_inv)
+
+    return existed

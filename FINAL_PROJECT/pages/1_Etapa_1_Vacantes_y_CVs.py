@@ -12,6 +12,7 @@ from etapas.etapa_1_ingesta import (
     INDEX_PATH,
     VACANCIES_DIR,
     convert_pdf_bytes_to_markdown,
+    delete_application,
     delete_vacancy_and_applications,
     extract_candidate_metadata,
     generate_id,
@@ -36,7 +37,6 @@ def render_vacancy_stage() -> None:
 
     with st.form("vacancy_form"):
         role_title = st.text_input("Nombre del cargo", value="Ingeniero de Sistemas Embebidos")
-        vacancy_status = st.selectbox("Estado inicial", options=["activa", "cerrada"])
         vacancy_pdf = st.file_uploader(
             "PDF descriptivo de la vacante",
             type=["pdf"],
@@ -70,7 +70,7 @@ def render_vacancy_stage() -> None:
         vacancy_payload = {
             "vacante_id": vacancy_id,
             "cargo": role_title.strip(),
-            "estado": vacancy_status,
+            "estado": "activa",
             "fecha_creacion": datetime.now().isoformat(timespec="seconds"),
             "umbral_minimo": min_threshold,
             "duplicados_omitidos": 0,
@@ -220,6 +220,27 @@ def render_boss_received_applications() -> None:
     ]
     st.dataframe(table_rows, width="stretch", hide_index=True)
 
+    delete_options = {
+        f"{e.get('nombre', 'Sin nombre')} — {e.get('correo') or 'Sin correo'} ({e.get('postulacion_id', '')})": e.get(
+            "postulacion_id", ""
+        )
+        for e in filtered
+        if e.get("postulacion_id")
+    }
+    if delete_options:
+        selected_to_delete = st.multiselect(
+            "Seleccionar hojas de vida a eliminar",
+            options=list(delete_options.keys()),
+            key="boss_delete_applications_select",
+        )
+        if selected_to_delete and st.button(
+            "Eliminar hojas de vida seleccionadas",
+            key="btn_delete_selected_applications",
+        ):
+            for label in selected_to_delete:
+                delete_application(delete_options[label])
+            st.rerun()
+
 
 def extract_pdfs_from_uploads(uploaded_files: list) -> list[tuple[str, bytes]]:
     """Collect (filename, bytes) from uploaded PDFs and ZIP archives."""
@@ -238,7 +259,7 @@ def extract_pdfs_from_uploads(uploaded_files: list) -> list[tuple[str, bytes]]:
 
 def render_boss_batch_upload() -> None:
     """Allow the Boss to optionally load a folder, ZIP archive, or multiple PDFs."""
-    with st.expander("Carga Masiva de Hojas de Vida en PDF (Opcional)", expanded=False):
+    with st.expander("Carga Masiva de Hojas de Vida en PDF", expanded=False):
         active_vacancies = load_active_vacancies()
         if not active_vacancies:
             st.info("Publique o active al menos una vacante arriba para poder cargarle hojas de vida.")
