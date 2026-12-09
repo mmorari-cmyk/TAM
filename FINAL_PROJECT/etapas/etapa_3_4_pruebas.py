@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import random
@@ -54,72 +55,245 @@ def _extract_vacancy_keywords(vacancy_id: str, limit: int = 8) -> tuple[str, str
 
 
 def _fallback_visual_case(vacancy_id: str, seed_idx: int = 0) -> dict:
-    """Build a domain-adapted visual diagnostic case from vacante.md with variation by seed."""
-    cargo, vac_md, keywords = _extract_vacancy_keywords(vacancy_id, limit=10)
+    """Build a domain-adapted visual diagnostic case from vacante.md with distinct variants per candidate."""
+    cargo, vac_md, keywords = _extract_vacancy_keywords(vacancy_id, limit=12)
     lower_all = f"{cargo} {vac_md}".lower()
-    is_hardware = any(k in lower_all for k in ("embebid", "firmware", "pcb", "stm32", "ldo", "microcontrolador"))
+    is_hardware = any(k in lower_all for k in ("embebid", "firmware", "pcb", "stm32", "ldo", "microcontrolador", "electr"))
 
     if is_hardware:
-        return {
-            "titulo_diagrama": f"BANCO DE PRUEBAS · {cargo.upper()}",
-            "contexto_escenario": (
-                f"En el banco de pruebas de {cargo}, el equipo alimentado a 12V dejó de iniciar tras una prueba de carga. "
-                "El regulador LDO U2 pasa de 12V a 5V para alimentar el microcontrolador."
-            ),
-            "nodos": [
-                {"nombre": "Fuente 12V", "estado": "IN: 12.0V OK", "nivel": "ok"},
-                {"nombre": "LDO U2 (5V)", "estado": "Temp: 112 °C · OUT: 1.8V", "nivel": "warn"},
-                {"nombre": "MCU / Carga", "estado": "No arranca", "nivel": "err"},
-            ],
-            "alerta_sintoma": "C4 en línea de 5V presenta sobrecalentamiento y baja impedancia a GND.",
-            "diagnostico_opciones": {
-                "A": "Corto o baja impedancia en C4 que sobrecarga el LDO U2, cae la salida a 1.8V e impide el arranque del MCU.",
-                "B": "Fallo en la fuente principal de 12V que entrega voltaje insuficiente antes de entrar al regulador LDO U2.",
-                "C": "Error de programación en el firmware del MCU STM32 que no afecta la temperatura ni el voltaje de salida de U2.",
+        hw_scenarios = [
+            {
+                "titulo_diagrama": f"BANCO DE PRUEBAS · {cargo.upper()}",
+                "layout_variant": 0,
+                "contexto_escenario": (
+                    f"En el banco de pruebas de {cargo}, el equipo alimentado a 12V dejó de iniciar tras una prueba de carga. "
+                    "El regulador LDO U2 pasa de 12V a 5V para alimentar el microcontrolador."
+                ),
+                "nodos": [
+                    {"nombre": "Fuente 12V", "estado": "IN: 12.0V OK", "nivel": "ok"},
+                    {"nombre": "LDO U2 (5V)", "estado": "Temp: 112 °C · OUT: 1.8V", "nivel": "warn"},
+                    {"nombre": "MCU / Carga", "estado": "No arranca", "nivel": "err"},
+                ],
+                "alerta_sintoma": "C4 en línea de 5V presenta sobrecalentamiento y baja impedancia a GND.",
+                "diagnostico_opciones": {
+                    "A": "Corto o baja impedancia en C4 que sobrecarga el LDO U2, cae la salida a 1.8V e impide el arranque del MCU.",
+                    "B": "Fallo en la fuente principal de 12V que entrega voltaje insuficiente antes de entrar al regulador LDO U2.",
+                    "C": "Error de programación en el firmware del MCU STM32 que no afecta la temperatura ni el voltaje de salida de U2.",
+                },
+                "diagnostico_correcto": "A",
+                "pasos_correctos": [
+                    "Medir voltaje de entrada y salida",
+                    "Inspeccionar componente con sobrecalentamiento (C4 / LDO)",
+                    "Aislar la carga (desconectar MCU o retirar C4)",
+                    "Reemplazar componente dañado y verificar 5V estables",
+                ],
+                "contexto_trampa": "la línea de alimentación 5V y el componente C4 / regulador LDO",
             },
-            "diagnostico_correcto": "A",
-            "palabras_clave": ["corto", "short", "c4", "condensador", "regulador", "ldo", "voltaje", "impedancia", "gnd", "carga"],
-            "pasos_correctos": [
-                "Medir voltaje de entrada y salida",
-                "Inspeccionar componente con sobrecalentamiento (C4 / LDO)",
-                "Aislar la carga (desconectar MCU o retirar C4)",
-                "Reemplazar componente dañado y verificar 5V estables",
-            ],
-            "contexto_trampa": "la línea de alimentación 5V y el componente C4 / regulador LDO",
-        }
+            {
+                "titulo_diagrama": f"DIAGNÓSTICO BUS I2C · {cargo.upper()}",
+                "layout_variant": 1,
+                "contexto_escenario": (
+                    f"Durante la validación de telemetría para {cargo}, el microcontrolador maestro intenta leer un sensor I2C, "
+                    "pero el bus queda bloqueado en nivel bajo y la lectura falla por timeout."
+                ),
+                "nodos": [
+                    {"nombre": "MCU Maestro", "estado": "SCL activo · Timeout", "nivel": "warn"},
+                    {"nombre": "Bus I2C (SDA/SCL)", "estado": "SDA fijo en 0.2V", "nivel": "err"},
+                    {"nombre": "Sensor Esclavo", "estado": "Sin respuesta ACK", "nivel": "warn"},
+                ],
+                "alerta_sintoma": "Resistencia pull-up de SDA abierta o pin SDA en corto impide liberar el bus.",
+                "diagnostico_opciones": {
+                    "A": "La línea SDA está forzada a nivel bajo por falta de pull-up o corto en el bus, impidiendo generar condiciones START/ACK.",
+                    "B": "El cristal externo del MCU oscila al doble de frecuencia y acelera el reloj del bus por encima del límite.",
+                    "C": "El puerto UART de depuración está desconectado y bloquea físicamente la línea SDA del sensor.",
+                },
+                "diagnostico_correcto": "A",
+                "pasos_correctos": [
+                    "Medir tensión en reposo de SDA y SCL con multímetro",
+                    "Capturar tramas de reloj y datos con analizador lógico",
+                    "Desconectar esclavos o revisar resistencias pull-up de 3.3V",
+                    "Restaurar pull-up y verificar trama ACK válida",
+                ],
+                "contexto_trampa": "el bloqueo en bajo de la línea SDA del bus I2C",
+            },
+            {
+                "titulo_diagrama": f"FALLA DE POTENCIA · {cargo.upper()}",
+                "layout_variant": 2,
+                "contexto_escenario": (
+                    f"En pruebas de campo para {cargo}, el sistema opera bien en vacío, pero cada vez que se activa el actuador de salida "
+                    "el microcontrolador se reinicia por brown-out."
+                ),
+                "nodos": [
+                    {"nombre": "Batería / Fuente", "estado": "Caída a 3.1V en pico", "nivel": "err"},
+                    {"nombre": "Etapa Driver", "estado": "Pico 2.4A al conmutar", "nivel": "warn"},
+                    {"nombre": "MCU Control", "estado": "Reset Brown-Out", "nivel": "warn"},
+                ],
+                "alerta_sintoma": "Caída transitoria de tensión al conmutar carga inductiva dispara reset del MCU.",
+                "diagnostico_opciones": {
+                    "A": "Pico de corriente en el driver provoca caída de tensión en la fuente y dispara el detector de brown-out del MCU.",
+                    "B": "El sensor de temperatura interno del MCU está descalibrado y apaga el sistema por software.",
+                    "C": "Falta memoria Flash disponible para almacenar el bootloader del microcontrolador.",
+                },
+                "diagnostico_correcto": "A",
+                "pasos_correctos": [
+                    "Medir con osciloscopio la caída de riel durante la conmutación",
+                    "Cuantificar corriente pico del actuador y resistencia de pista",
+                    "Agregar capacitancia de desacoplo/bulk y diodo flyback",
+                    "Verificar estabilidad del riel sin resets bajo carga máxima",
+                ],
+                "contexto_trampa": "el reset por brown-out ante picos de corriente en la etapa driver",
+            },
+            {
+                "titulo_diagrama": f"RUIDO EN ADQUISICIÓN · {cargo.upper()}",
+                "layout_variant": 0,
+                "contexto_escenario": (
+                    f"En el módulo de instrumentación de {cargo}, las lecturas del convertidor ADC oscilan ±15% cuando arranca el motor cercano, "
+                    "aunque la señal de entrada del sensor es estable."
+                ),
+                "nodos": [
+                    {"nombre": "Sensor Analógico", "estado": "Señal DC estable OK", "nivel": "ok"},
+                    {"nombre": "Pista / Filtro RC", "estado": "Acople EMI 180 mVpp", "nivel": "err"},
+                    {"nombre": "ADC 12-bit", "estado": "Muestras ruidosas", "nivel": "warn"},
+                ],
+                "alerta_sintoma": "Interferencia electromagnética acoplada en la entrada analógica degrada la conversión ADC.",
+                "diagnostico_opciones": {
+                    "A": "Acople de ruido EMI sobre la ruta analógica y retorno de tierra compartido contamina la lectura del ADC.",
+                    "B": "El cable USB del programador limita la resolución del ADC a solo 4 bits efectivos.",
+                    "C": "La frecuencia de muestreo es demasiado baja para una señal DC constante.",
+                },
+                "diagnostico_correcto": "A",
+                "pasos_correctos": [
+                    "Observar espectro de ruido en pin del ADC con osciloscopio",
+                    "Separar tierras analógica/digital y revisar lazo de retorno",
+                    "Ajustar filtro RC pasabajos y apantallar cableado del sensor",
+                    "Confirmar dispersión de muestras dentro de tolerancia nominal",
+                ],
+                "contexto_trampa": "el acople EMI y retorno de tierra en la etapa analógica del ADC",
+            },
+        ]
+        chosen = hw_scenarios[seed_idx % len(hw_scenarios)]
+        chosen["palabras_clave"] = ["corto", "bus", "voltaje", "impedancia", "osciloscopio", "ruido", "carga", "aislar"]
+        return chosen
 
-    # Rotate focus keywords so different candidates get distinct scenarios even in fallback.
+    # Rotate focus keywords and pick among 4 distinct operational/software fault topologies.
     n_kw = max(len(keywords), 1)
     focus_1 = keywords[(seed_idx + 0) % n_kw]
     focus_2 = keywords[(seed_idx + 1) % n_kw]
     focus_3 = keywords[(seed_idx + 2) % n_kw]
-    return {
-        "titulo_diagrama": f"FLUJO OPERATIVO · {cargo.upper()}",
-        "contexto_escenario": (
-            f"Durante la operación normal del área de {cargo}, el módulo {focus_1} entrega datos estables hacia {focus_2}, "
-            f"pero bajo picos de demanda se observa degradación en {focus_2} que termina afectando la salida en {focus_3}."
-        ),
-        "nodos": [
-            {"nombre": f"Entrada ({focus_1[:14]})", "estado": "Carga nominal OK", "nivel": "ok"},
-            {"nombre": f"Proceso ({focus_2[:14]})", "estado": "Degradación / Alerta", "nivel": "warn"},
-            {"nombre": f"Salida ({focus_3[:14]})", "estado": "Fallo intermitente", "nivel": "err"},
-        ],
-        "alerta_sintoma": f"Anomalía crítica en {focus_2} al operar con picos de demanda en {cargo}.",
-        "diagnostico_opciones": {
-            "A": f"Fallo en la entrada inicial ({focus_1}) aunque el diagrama muestra carga nominal estable antes de llegar a {focus_2}.",
-            "B": f"Cuello de botella o falla interna en {focus_2} que degrada la operación y provoca fallos intermitentes en {focus_3}.",
-            "C": f"Problema puramente cosmético en {focus_3} sin relación con la degradación observada en {focus_2}.",
+
+    sw_scenarios = [
+        {
+            "titulo_diagrama": f"CUELLO DE BOTELLA · {cargo.upper()}",
+            "layout_variant": 0,
+            "contexto_escenario": (
+                f"Durante la operación normal del área de {cargo}, el módulo {focus_1} entrega solicitudes estables hacia {focus_2}, "
+                f"pero bajo picos de demanda se satura {focus_2} y termina provocando fallos intermitentes en {focus_3}."
+            ),
+            "nodos": [
+                {"nombre": f"Ingesta ({focus_1})", "estado": "Tasa nominal OK", "nivel": "ok"},
+                {"nombre": f"Proceso ({focus_2})", "estado": "Cola saturada 96%", "nivel": "warn"},
+                {"nombre": f"Salida ({focus_3})", "estado": "Timeouts intermitentes", "nivel": "err"},
+            ],
+            "alerta_sintoma": f"Saturación en {focus_2} al operar con picos de demanda en {cargo}.",
+            "diagnostico_opciones": {
+                "A": f"Fallo en la ingesta inicial ({focus_1}) aunque la tasa de entrada se mantiene dentro de lo nominal.",
+                "B": f"Cuello de botella interno en {focus_2} que satura la cola de trabajo y provoca timeouts en {focus_3}.",
+                "C": f"Problema puramente visual en {focus_3} sin relación con la saturación medida en {focus_2}.",
+            },
+            "diagnostico_correcto": "B",
+            "pasos_correctos": [
+                f"Medir latencia y tasa de entrada desde {focus_1}",
+                f"Inspeccionar cola, CPU y bloqueos dentro de {focus_2}",
+                f"Aislar {focus_2} con prueba de carga controlada",
+                f"Optimizar procesamiento y validar estabilidad en {focus_3}",
+            ],
+            "contexto_trampa": f"el cuello de botella entre {focus_2} y {focus_3} en {cargo}",
         },
-        "diagnostico_correcto": "B",
-        "palabras_clave": list(dict.fromkeys(keywords[:6] + ["causa", "aislar", "validar", "métrica", "cuello", "error", "carga"])),
-        "pasos_correctos": [
-            f"Medir variables base y reproducir el fallo en {focus_1}",
-            f"Inspeccionar registros y estado del módulo {focus_2}",
-            f"Aislar {focus_2} respecto a {focus_3} para confirmar causa raíz",
-            f"Aplicar corrección y validar estabilidad integral en {cargo}",
-        ],
-        "contexto_trampa": f"el incidente entre {focus_1}, {focus_2} y {focus_3} en {cargo}",
-    }
+        {
+            "titulo_diagrama": f"DESINCRONIZACIÓN DE DATOS · {cargo.upper()}",
+            "layout_variant": 1,
+            "contexto_escenario": (
+                f"En el flujo de {cargo}, los cambios registrados en {focus_1} se guardan en la base principal, "
+                f"pero el tablero de {focus_3} sigue mostrando información vieja proveniente de la caché de {focus_2}."
+            ),
+            "nodos": [
+                {"nombre": f"Origen ({focus_1})", "estado": "Escritura confirmada", "nivel": "ok"},
+                {"nombre": f"Caché ({focus_2})", "estado": "TTL vencido / Stale", "nivel": "err"},
+                {"nombre": f"Tablero ({focus_3})", "estado": "Datos desactualizados", "nivel": "warn"},
+            ],
+            "alerta_sintoma": f"La caché en {focus_2} no se invalida tras actualizar registros en {focus_1}.",
+            "diagnostico_opciones": {
+                "A": f"Falla de invalidación de caché en {focus_2} que sirve datos obsoletos hacia {focus_3} pese a confirmarse en {focus_1}.",
+                "B": f"Error de escritura en {focus_1} que pierde los datos antes de llegar al almacenamiento.",
+                "C": f"Falla de conectividad física en el monitor del usuario final de {focus_3}.",
+            },
+            "diagnostico_correcto": "A",
+            "pasos_correctos": [
+                f"Verificar en base de datos que {focus_1} persistió el cambio",
+                f"Comparar marcas de tiempo entre almacenamiento y caché de {focus_2}",
+                f"Corregir evento de invalidación de caché en {focus_2}",
+                f"Confirmar consistencia inmediata en el tablero de {focus_3}",
+            ],
+            "contexto_trampa": f"la inconsistencia de caché en {focus_2} hacia {focus_3}",
+        },
+        {
+            "titulo_diagrama": f"BLOQUEO DE INTEGRACIÓN · {cargo.upper()}",
+            "layout_variant": 2,
+            "contexto_escenario": (
+                f"Al ejecutar cierres operativos en {cargo}, el servicio externo conectado a {focus_1} tarda más de 30s en responder "
+                f"y deja hilos bloqueados que terminan tumbando las tareas de {focus_2} y {focus_3}."
+            ),
+            "nodos": [
+                {"nombre": f"API Externa ({focus_1})", "estado": "Latencia > 30s", "nivel": "err"},
+                {"nombre": f"Orquestador ({focus_2})", "estado": "Pool de hilos agotado", "nivel": "warn"},
+                {"nombre": f"Cierre ({focus_3})", "estado": "Proceso abortado", "nivel": "warn"},
+            ],
+            "alerta_sintoma": f"Ausencia de timeout y circuit breaker frente a {focus_1} agota el pool de {focus_2}.",
+            "diagnostico_opciones": {
+                "A": f"Las llamadas sin timeout hacia {focus_1} agotan los hilos de {focus_2} e impiden completar {focus_3}.",
+                "B": f"Exceso de velocidad de respuesta en {focus_1} que desborda la pantalla de {focus_3}.",
+                "C": f"Error tipográfico en el título del reporte final de {focus_3}.",
+            },
+            "diagnostico_correcto": "A",
+            "pasos_correctos": [
+                f"Medir tiempos de respuesta y códigos de error de {focus_1}",
+                f"Revisar hilos bloqueados y conexiones abiertas en {focus_2}",
+                f"Configurar timeout estricto, reintentos y circuit breaker",
+                f"Validar degradación controlada sin bloquear {focus_3}",
+            ],
+            "contexto_trampa": f"el agotamiento de hilos en {focus_2} por latencia de {focus_1}",
+        },
+        {
+            "titulo_diagrama": f"FALLA DE VALIDACIÓN · {cargo.upper()}",
+            "layout_variant": 0,
+            "contexto_escenario": (
+                f"Tras una actualización reciente en {cargo}, el módulo {focus_1} comenzó a aceptar registros incompletos "
+                f"que provocan excepciones no controladas en {focus_2} e interrumpen la entrega de {focus_3}."
+            ),
+            "nodos": [
+                {"nombre": f"Entrada ({focus_1})", "estado": "Validación omitida", "nivel": "warn"},
+                {"nombre": f"Reglas ({focus_2})", "estado": "Excepción Null/Tipo", "nivel": "err"},
+                {"nombre": f"Entrega ({focus_3})", "estado": "Lote detenido", "nivel": "warn"},
+            ],
+            "alerta_sintoma": f"Datos malformados pasan por {focus_1} y disparan excepción en {focus_2}.",
+            "diagnostico_opciones": {
+                "A": f"Falta de validación de esquema en {focus_1} deja pasar campos nulos que rompen la lógica de {focus_2}.",
+                "B": f"El módulo {focus_3} rechaza datos válidos por exceso de memoria RAM disponible.",
+                "C": f"La base de datos duplicó automáticamente la capacidad de almacenamiento.",
+            },
+            "diagnostico_correcto": "A",
+            "pasos_correctos": [
+                f"Inspeccionar el registro exacto que disparó el error en {focus_2}",
+                f"Revisar reglas de validación de entrada en {focus_1}",
+                f"Restaurar validación de esquema y manejo de nulos",
+                f"Ejecutar pruebas de regresión y reprocesar lote en {focus_3}",
+            ],
+            "contexto_trampa": f"la falta de validación entre {focus_1} y {focus_2}",
+        },
+    ]
+    chosen = sw_scenarios[seed_idx % len(sw_scenarios)]
+    chosen["palabras_clave"] = list(dict.fromkeys(keywords[:6] + ["causa", "aislar", "validar", "métrica", "cuello", "error", "carga"]))
+    return chosen
 
 
 def _shuffle_three_options(opciones: dict[str, str], correcta: str) -> tuple[dict[str, str], str]:
@@ -173,7 +347,10 @@ def _is_valid_visual_case_payload(p: object) -> bool:
 
 def generate_stage3_visual_case(vacancy_id: str, postulacion_id: str = "") -> tuple[dict, str]:
     """Generate a distinct Stage 3 visual fault case tailored to the vacancy and candidate."""
-    seed_idx = sum(ord(ch) for ch in postulacion_id) if postulacion_id else random.randint(0, 9)
+    if postulacion_id:
+        seed_idx = int(hashlib.md5(f"{vacancy_id}:{postulacion_id}".encode("utf-8")).hexdigest()[:8], 16)
+    else:
+        seed_idx = random.randint(0, 999)
     fallback_case = _fallback_visual_case(vacancy_id, seed_idx=seed_idx)
     fb_opts, fb_corr = _shuffle_three_options(
         fallback_case["diagnostico_opciones"], fallback_case["diagnostico_correcto"]
@@ -220,6 +397,7 @@ def generate_stage3_visual_case(vacancy_id: str, postulacion_id: str = "") -> tu
                 contexto = f"Durante la operación de {cargo}, se detectó una anomalía en {p['n2'].strip()} que impactó a {p['n3'].strip()}."
             case_data = {
                 "titulo_diagrama": p["titulo"].strip(),
+                "layout_variant": seed_idx % 3,
                 "contexto_escenario": contexto,
                 "nodos": [
                     {"nombre": p["n1"].strip(), "estado": p["e1"].strip(), "nivel": "ok"},
@@ -287,13 +465,31 @@ def render_diagnostic_svg(case_data: dict, vacancy_id: str) -> Path:
             + state_svg
         )
 
+    variant = int(case_data.get("layout_variant", 0)) % 3
+    frame_borders = ["#38bdf8", "#a855f7", "#14b8a6"]
+    frame_stroke = frame_borders[variant]
+    conn_1_col = "#f87171" if nodos and nodos[0].get("nivel") == "err" else "#38bdf8"
+    conn_2_col = "#f87171" if len(nodos) > 1 and nodos[1].get("nivel") in ("warn", "err") else "#38bdf8"
+    feedback_arc = ""
+    if variant == 1:
+        feedback_arc = (
+            '<path d="M 700 235 L 700 264 L 430 264 L 430 235" '
+            'fill="none" stroke="#a855f7" stroke-width="2.5" stroke-dasharray="6,4"/>'
+        )
+    elif variant == 2:
+        feedback_arc = (
+            '<path d="M 160 235 L 160 264 L 700 264 L 700 235" '
+            'fill="none" stroke="#14b8a6" stroke-width="2.5" stroke-dasharray="6,4"/>'
+        )
+
     svg = (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 390">'
         '<rect width="860" height="390" fill="#0f172a" rx="14"/>'
-        '<rect x="20" y="20" width="820" height="350" fill="#1e293b" stroke="#38bdf8" stroke-width="2.5" rx="10"/>'
+        f'<rect x="20" y="20" width="820" height="350" fill="#1e293b" stroke="{frame_stroke}" stroke-width="2.5" rx="10"/>'
         + title_svg
-        + '<line x1="275" y1="172" x2="315" y2="172" stroke="#38bdf8" stroke-width="4"/>'
-        + '<line x1="545" y1="172" x2="585" y2="172" stroke="#f87171" stroke-width="4" stroke-dasharray="8,5"/>'
+        + f'<line x1="275" y1="172" x2="315" y2="172" stroke="{conn_1_col}" stroke-width="4"/>'
+        + f'<line x1="545" y1="172" x2="585" y2="172" stroke="{conn_2_col}" stroke-width="4" stroke-dasharray="8,5"/>'
+        + feedback_arc
         + "".join(blocks_svg)
         + '<circle cx="58" cy="306" r="11" fill="#ef4444" opacity="0.9"/>'
         + alerta_svg
