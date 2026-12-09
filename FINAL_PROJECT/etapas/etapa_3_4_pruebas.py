@@ -18,7 +18,7 @@ RESOURCES_DIR = DATA_DIR / "recursos"
 DEFAULT_DIAGNOSTIC_SVG = RESOURCES_DIR / "falla_placa_diagnostico.svg"
 
 OFF_TOPIC_KEYWORDS = ("capital de", "presidente", "chiste", "receta", "clima", "horoscopo")
-STAGE3_TIME_LIMIT_SEC = 35.0
+STAGE3_TIME_LIMIT_SEC = 40.0
 STAGE3_FALLBACK_STEPS = [
     "Medir variables base y reproducir la anomalía en entorno controlado",
     "Inspeccionar el componente o módulo con mayor degradación",
@@ -61,7 +61,7 @@ def _fallback_visual_case(vacancy_id: str, seed_idx: int = 0) -> dict:
 
     if is_hardware:
         return {
-            "titulo_diagrama": f"BANCO DE PRUEBAS · {cargo.upper()[:38]}",
+            "titulo_diagrama": f"BANCO DE PRUEBAS · {cargo.upper()}",
             "contexto_escenario": (
                 f"En el banco de pruebas de {cargo}, el equipo alimentado a 12V dejó de iniciar tras una prueba de carga. "
                 "El regulador LDO U2 pasa de 12V a 5V para alimentar el microcontrolador."
@@ -94,7 +94,7 @@ def _fallback_visual_case(vacancy_id: str, seed_idx: int = 0) -> dict:
     focus_2 = keywords[(seed_idx + 1) % n_kw]
     focus_3 = keywords[(seed_idx + 2) % n_kw]
     return {
-        "titulo_diagrama": f"FLUJO OPERATIVO · {cargo.upper()[:38]}",
+        "titulo_diagrama": f"FLUJO OPERATIVO · {cargo.upper()}",
         "contexto_escenario": (
             f"Durante la operación normal del área de {cargo}, el módulo {focus_1} entrega datos estables hacia {focus_2}, "
             f"pero bajo picos de demanda se observa degradación en {focus_2} que termina afectando la salida en {focus_3}."
@@ -837,9 +837,9 @@ def evaluate_stage3_practical(
     if elapsed_sec > STAGE3_TIME_LIMIT_SEC or not diag_clean:
         payload["puntaje_visual_pasos"] = 0.0
         payload["retroalimentacion_visual"] = (
-            f"Diagnóstico visual descartado por tiempo ({elapsed_sec:.1f}s > 35s) o sin respuesta."
+            f"Diagnóstico visual descartado por tiempo ({elapsed_sec:.1f}s > {STAGE3_TIME_LIMIT_SEC:.0f}s) o sin respuesta."
         )
-        payload["motor_etapa_3"] = "Temporizador Anti-IA (35s)"
+        payload["motor_etapa_3"] = f"Temporizador Anti-IA ({STAGE3_TIME_LIMIT_SEC:.0f}s)"
         registrar_evaluacion_practica.invoke(json.dumps(payload, ensure_ascii=False))
         return payload
 
@@ -853,7 +853,7 @@ def evaluate_stage3_practical(
         f"Diagnóstico visual: {'correcto' if diag_ok else 'incorrecto'} ({elapsed_sec:.1f}s). "
         f"Orden de pasos: {matches}/{len(expected_steps)} correctos."
     )
-    payload["motor_etapa_3"] = "Diagnóstico Visual MCQ + Orden de Pasos (35s)"
+    payload["motor_etapa_3"] = f"Diagnóstico Visual MCQ + Orden de Pasos ({STAGE3_TIME_LIMIT_SEC:.0f}s)"
     registrar_evaluacion_practica.invoke(json.dumps(payload, ensure_ascii=False))
     return payload
 

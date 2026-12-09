@@ -16,7 +16,8 @@ from etapas.etapa_3_4_pruebas import (
 )
 from etapas.tema_ui import apply_corporate_theme, render_hero_banner
 
-PER_QUESTION_LIMIT_SEC = STAGE3_TIME_LIMIT_SEC
+PER_QUESTION_LIMIT_SEC = 35.0
+VISUAL_LIMIT_SEC = STAGE3_TIME_LIMIT_SEC
 
 
 def _get_authenticated_candidate() -> dict | None:
@@ -188,17 +189,17 @@ def _render_sequential_mcq_flow(
 
 @st.fragment(run_every=1)
 def _render_visual_timer(vacancy_id: str, post_id: str) -> None:
-    """Live 1-second countdown (35s) for Stage 3 visual diagnosis block."""
+    """Live 1-second countdown (40s) for Stage 3 visual diagnosis block."""
     start_key = f"vis_start_{post_id}"
     case_key = f"vis_case_{post_id}"
     if start_key not in st.session_state:
         return
     elapsed = time.time() - st.session_state[start_key]
-    remaining = max(0.0, PER_QUESTION_LIMIT_SEC - elapsed)
+    remaining = max(0.0, VISUAL_LIMIT_SEC - elapsed)
     if remaining > 0.0:
-        st.info(f"Tiempo restante en diagnóstico visual: **{remaining:.0f} s / {PER_QUESTION_LIMIT_SEC:.0f} s**")
+        st.info(f"Tiempo restante en diagnóstico visual: **{remaining:.0f} s / {VISUAL_LIMIT_SEC:.0f} s**")
     else:
-        st.warning("Tiempo agotado (35s): diagnóstico visual cerrado. Pasando a selección múltiple...")
+        st.warning(f"Tiempo agotado ({VISUAL_LIMIT_SEC:.0f}s): diagnóstico visual cerrado. Pasando a selección múltiple...")
         st.session_state.pop(start_key, None)
         case_data = st.session_state.pop(case_key, None)
         st.session_state.pop(f"vis_engine_{post_id}", None)
@@ -207,25 +208,25 @@ def _render_visual_timer(vacancy_id: str, post_id: str) -> None:
             postulacion_id=post_id,
             diag_answer="",
             steps_order=[],
-            elapsed_sec=PER_QUESTION_LIMIT_SEC + 1.0,
+            elapsed_sec=VISUAL_LIMIT_SEC + 1.0,
             case_data=case_data,
         )
         st.rerun(scope="app")
 
 
 def _render_visual_diagnosis_block(vacancy_id: str, post_id: str) -> None:
-    """Render Stage 3 Block 1: 35s visual fault diagnosis + engineering step ordering."""
-    st.subheader("Parte 1A · Diagnóstico Visual y Orden de Pasos (35 s)")
+    """Render Stage 3 Block 1: 40s visual fault diagnosis + engineering step ordering."""
+    st.subheader(f"Parte 1A · Diagnóstico Visual y Orden de Pasos ({VISUAL_LIMIT_SEC:.0f} s)")
     start_key = f"vis_start_{post_id}"
     case_key = f"vis_case_{post_id}"
     engine_key = f"vis_engine_{post_id}"
 
     if start_key not in st.session_state:
         st.warning(
-            "Al iniciar verás un diagrama de falla adaptado a la vacante y tendrás **35 segundos** para escribir "
+            f"Al iniciar verás un diagrama de falla adaptado a la vacante y tendrás **{VISUAL_LIMIT_SEC:.0f} segundos** para elegir "
             "tu diagnóstico y ordenar los 4 pasos de ingeniería."
         )
-        if st.button("Iniciar Diagnóstico Visual (35 s)", type="primary", key=f"btn_vis_{post_id}"):
+        if st.button(f"Iniciar Diagnóstico Visual ({VISUAL_LIMIT_SEC:.0f} s)", type="primary", key=f"btn_vis_{post_id}"):
             with st.spinner("Generando caso visual adaptado a la vacante..."):
                 case_data, vis_engine = generate_stage3_visual_case(vacancy_id, post_id)
                 render_diagnostic_svg(case_data, f"{vacancy_id}_{post_id}")
