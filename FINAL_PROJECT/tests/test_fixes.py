@@ -84,6 +84,66 @@ class TestInvitationsAndStage3Fixes(unittest.TestCase):
             self.assertFalse((apps_dir / "post_orphan").exists())
             self.assertEqual(remaining, [])
 
+    def test_visual_case_payload_rejects_placeholders_and_renders_svg(self):
+        placeholder_payload = {
+            "titulo": "Falla técnica",
+            "n1": "etapa1",
+            "e1": "OK",
+            "n2": "etapa2_falla",
+            "e2": "Alerta",
+            "n3": "etapa3_efecto",
+            "e3": "Fallo",
+            "alerta": "síntoma corto",
+            "A": "opción A",
+            "B": "opción B",
+            "C": "opción C",
+            "correcta": "B",
+            "p1": "paso 1",
+            "p2": "paso 2",
+            "p3": "paso 3",
+            "p4": "paso 4",
+        }
+        self.assertFalse(etapa_3_4_pruebas._is_valid_visual_case_payload(placeholder_payload))
+
+        valid_payload = {
+            "titulo": "Falla de latencia en el servicio de autenticación de proyectos",
+            "n1": "API Gateway",
+            "e1": "Latencia 25 ms OK",
+            "n2": "Servicio Auth",
+            "e2": "Pool saturado 98%",
+            "n3": "Tablero Proyectos",
+            "e3": "Timeouts 504",
+            "alerta": "El pool de conexiones de Auth alcanzó su límite bajo picos de concurrencia.",
+            "A": "Fallo en el cliente web que no envía credenciales válidas al gateway.",
+            "B": "Saturación en el pool de conexiones de Auth que genera timeouts 504 aguas abajo.",
+            "C": "Problema visual en el tablero sin impacto en la latencia de red.",
+            "correcta": "B",
+            "p1": "Medir latencia por endpoint y uso del pool",
+            "p2": "Inspeccionar logs de conexiones bloqueadas en Auth",
+            "p3": "Aislar consultas lentas y ampliar pool controlado",
+            "p4": "Validar recuperación sin errores 504 bajo carga",
+        }
+        self.assertTrue(etapa_3_4_pruebas._is_valid_visual_case_payload(valid_payload))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            res_dir = Path(tmpdir)
+            with patch.object(etapa_3_4_pruebas, "RESOURCES_DIR", res_dir):
+                svg_path = etapa_3_4_pruebas.render_diagnostic_svg(
+                    {
+                        "titulo_diagrama": valid_payload["titulo"],
+                        "nodos": [
+                            {"nombre": valid_payload["n1"], "estado": valid_payload["e1"], "nivel": "ok"},
+                            {"nombre": valid_payload["n2"], "estado": valid_payload["e2"], "nivel": "warn"},
+                            {"nombre": valid_payload["n3"], "estado": valid_payload["e3"], "nivel": "err"},
+                        ],
+                        "alerta_sintoma": valid_payload["alerta"],
+                    },
+                    "vac_test_svg",
+                )
+                svg_text = svg_path.read_text(encoding="utf-8")
+        self.assertIn("autenticación de proyectos", svg_text)
+        self.assertIn("Servicio Auth", svg_text)
+
 
 if __name__ == "__main__":
     unittest.main()

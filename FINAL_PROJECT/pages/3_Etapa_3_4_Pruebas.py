@@ -240,6 +240,13 @@ def _render_visual_diagnosis_block(vacancy_id: str, post_id: str) -> None:
     st.caption(f"Generador del caso: **{st.session_state.get(engine_key, 'Local')}**")
     svg_path = render_diagnostic_svg(case_data, f"{vacancy_id}_{post_id}")
     st.image(str(svg_path), caption="Diagrama técnico del incidente — Basado en la vacante", width="stretch")
+    contexto_escenario = case_data.get("contexto_escenario") or ""
+    alerta_sintoma = case_data.get("alerta_sintoma") or ""
+    if contexto_escenario or alerta_sintoma:
+        st.info(
+            f"**Contexto del incidente:** {contexto_escenario}\n\n"
+            f"**Síntoma observado:** {alerta_sintoma}"
+        )
 
     shuffled_default = list(reversed(case_data.get("pasos_correctos", [])))
     diag_opts = case_data.get("diagnostico_opciones", {})

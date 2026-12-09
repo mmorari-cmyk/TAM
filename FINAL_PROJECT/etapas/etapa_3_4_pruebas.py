@@ -62,6 +62,10 @@ def _fallback_visual_case(vacancy_id: str, seed_idx: int = 0) -> dict:
     if is_hardware:
         return {
             "titulo_diagrama": f"BANCO DE PRUEBAS · {cargo.upper()[:38]}",
+            "contexto_escenario": (
+                f"En el banco de pruebas de {cargo}, el equipo alimentado a 12V dejó de iniciar tras una prueba de carga. "
+                "El regulador LDO U2 pasa de 12V a 5V para alimentar el microcontrolador."
+            ),
             "nodos": [
                 {"nombre": "Fuente 12V", "estado": "IN: 12.0V OK", "nivel": "ok"},
                 {"nombre": "LDO U2 (5V)", "estado": "Temp: 112 °C · OUT: 1.8V", "nivel": "warn"},
@@ -91,6 +95,10 @@ def _fallback_visual_case(vacancy_id: str, seed_idx: int = 0) -> dict:
     focus_3 = keywords[(seed_idx + 2) % n_kw]
     return {
         "titulo_diagrama": f"FLUJO OPERATIVO · {cargo.upper()[:38]}",
+        "contexto_escenario": (
+            f"Durante la operación normal del área de {cargo}, el módulo {focus_1} entrega datos estables hacia {focus_2}, "
+            f"pero bajo picos de demanda se observa degradación en {focus_2} que termina afectando la salida en {focus_3}."
+        ),
         "nodos": [
             {"nombre": f"Entrada ({focus_1[:14]})", "estado": "Carga nominal OK", "nivel": "ok"},
             {"nombre": f"Proceso ({focus_2[:14]})", "estado": "Degradación / Alerta", "nivel": "warn"},
@@ -133,6 +141,36 @@ def _randomize_mcq_list(questions: list[dict]) -> list[dict]:
     return randomized
 
 
+def _is_valid_visual_case_payload(p: object) -> bool:
+    """Validate LLM-generated visual case JSON and reject literal placeholder echoes."""
+    required = ("titulo", "n1", "e1", "n2", "e2", "n3", "e3", "alerta", "A", "B", "C", "p1", "p2", "p3", "p4")
+    if not isinstance(p, dict):
+        return False
+    if not all(isinstance(p.get(k), str) and p[k].strip() for k in required):
+        return False
+    if p.get("correcta") not in ("A", "B", "C"):
+        return False
+
+    placeholder_tokens = {
+        "...", "etapa1", "etapa2", "etapa3", "etapa2_falla", "etapa3_efecto",
+        "síntoma corto", "sintoma corto", "opción a", "opción b", "opción c",
+        "opcion a", "opcion b", "opcion c", "paso 1", "paso 2", "paso 3", "paso 4",
+        "módulo 1", "módulo 2", "módulo 3",
+    }
+    for key in required:
+        val = p[key].strip().lower()
+        if val in placeholder_tokens or val.startswith("opción ") or val.startswith("opcion "):
+            return False
+
+    options = [p["A"].strip(), p["B"].strip(), p["C"].strip()]
+    steps = [p["p1"].strip(), p["p2"].strip(), p["p3"].strip(), p["p4"].strip()]
+    if any(len(opt) < 12 for opt in options) or len({opt.lower() for opt in options}) < 3:
+        return False
+    if any(len(step) < 8 for step in steps) or len({step.lower() for step in steps}) < 4:
+        return False
+    return True
+
+
 def generate_stage3_visual_case(vacancy_id: str, postulacion_id: str = "") -> tuple[dict, str]:
     """Generate a distinct Stage 3 visual fault case tailored to the vacancy and candidate."""
     seed_idx = sum(ord(ch) for ch in postulacion_id) if postulacion_id else random.randint(0, 9)
@@ -149,30 +187,40 @@ def generate_stage3_visual_case(vacancy_id: str, postulacion_id: str = "") -> tu
         return fallback_case, "Caso Visual Contextual Local (vacante.md)"
 
     skill_prompt = load_skill_prompt()
-    # Flat JSON schema so small local models (1B-3B) generate reliable valid JSON.
+    # Flat JSON schema with explicit constraints so small models do not echo placeholder labels.
     prompt = (
-        f"Vacante: {cargo}\nFoco de este escenario: {focus_kw}\nContexto:\n{vac_excerpt[:850]}\n\n"
-        "Crea un caso de falla técnico distinto y realista en español para diagnosticar en 35s.\n"
-        "Devuelve JSON plano exacto con estas llaves:\n"
-        '{"titulo": "...", "n1": "etapa1", "e1": "OK", "n2": "etapa2_falla", "e2": "Alerta", '
-        '"n3": "etapa3_efecto", "e3": "Fallo", "alerta": "síntoma corto", '
-        '"A": "opción A", "B": "opción B", "C": "opción C", "correcta": "B", '
-        '"p1": "paso 1", "p2": "paso 2", "p3": "paso 3", "p4": "paso 4"}'
+        f"Vacante: {cargo}\nFoco técnico de este escenario: {focus_kw}\nContexto de la vacante:\n{vac_excerpt[:850]}\n\n"
+        "Crea un caso de falla técnico real, concreto y específico para esta vacante, pensado para diagnosticar en 35 segundos.\n"
+        "REGLAS ESTRICTAS:\n"
+        "- Escribe nombres técnicos reales de componentes, servicios o etapas en n1, n2, n3.\n"
+        "- Escribe un contexto breve (1-2 frases) que explique qué estaba pasando antes de la falla.\n"
+        "- Escribe 3 opciones de diagnóstico completas (A, B, C) con al menos 6 palabras cada una; solo una explica la causa raíz.\n"
+        "- Escribe 4 pasos reales de ingeniería en orden lógico (p1 a p4).\n"
+        "- PROHIBIDO responder con textos genéricos como 'etapa1', 'opción A', 'paso 1' o 'síntoma corto'.\n\n"
+        "Devuelve únicamente JSON plano con estas llaves:\n"
+        '{"titulo": "<título breve del incidente>", '
+        '"contexto": "<qué ocurría en el sistema cuando apareció la falla>", '
+        '"n1": "<componente inicial sano>", "e1": "<estado normal>", '
+        '"n2": "<componente con anomalía>", "e2": "<síntoma medido>", '
+        '"n3": "<componente afectado>", "e3": "<impacto final>", '
+        '"alerta": "<resumen claro de la alerta>", '
+        '"A": "<diagnóstico completo 1>", "B": "<diagnóstico completo 2>", "C": "<diagnóstico completo 3>", "correcta": "B", '
+        '"p1": "<primer paso técnico>", "p2": "<segundo paso>", "p3": "<tercer paso>", "p4": "<paso final de validación>"}'
     )
     try:
         resp = llm.invoke([("system", skill_prompt), ("human", prompt)])
         p = _extract_json_block(str(resp.content))
-        if (
-            isinstance(p, dict)
-            and all(isinstance(p.get(k), str) and p[k].strip() for k in ("titulo", "n1", "e1", "n2", "e2", "n3", "e3", "alerta", "A", "B", "C", "p1", "p2", "p3", "p4"))
-            and p.get("correcta") in ("A", "B", "C")
-        ):
+        if _is_valid_visual_case_payload(p):
             opts, corr = _shuffle_three_options(
                 {"A": p["A"].strip(), "B": p["B"].strip(), "C": p["C"].strip()},
                 p["correcta"],
             )
+            contexto = p.get("contexto", "").strip() if isinstance(p.get("contexto"), str) else ""
+            if not contexto:
+                contexto = f"Durante la operación de {cargo}, se detectó una anomalía en {p['n2'].strip()} que impactó a {p['n3'].strip()}."
             case_data = {
                 "titulo_diagrama": p["titulo"].strip(),
+                "contexto_escenario": contexto,
                 "nodos": [
                     {"nombre": p["n1"].strip(), "estado": p["e1"].strip(), "nivel": "ok"},
                     {"nombre": p["n2"].strip(), "estado": p["e2"].strip(), "nivel": "warn"},
@@ -193,6 +241,7 @@ def generate_stage3_visual_case(vacancy_id: str, postulacion_id: str = "") -> tu
 def render_diagnostic_svg(case_data: dict, vacancy_id: str) -> Path:
     """Render an SVG diagnostic diagram adapted to the vacancy's Stage 3 visual case."""
     import html as html_lib
+    import textwrap
 
     RESOURCES_DIR.mkdir(parents=True, exist_ok=True)
     out_svg = RESOURCES_DIR / f"diagnostico_{vacancy_id}.svg"
@@ -201,33 +250,53 @@ def render_diagnostic_svg(case_data: dict, vacancy_id: str) -> Path:
         "warn": ("#451a03", "#f97316", "#fed7aa", "#fb923c"),
         "err": ("#334155", "#f87171", "#f8fafc", "#fca5a5"),
     }
-    title = html_lib.escape(str(case_data.get("titulo_diagrama", "CASO TÉCNICO"))[:56])
-    alerta = html_lib.escape(str(case_data.get("alerta_sintoma", ""))[:92])
-    nodos = case_data.get("nodos", [])[:3]
+    raw_title = str(case_data.get("titulo_diagrama", "CASO TÉCNICO")).strip()
+    title_lines = textwrap.wrap(raw_title, width=62)[:2] or ["CASO TÉCNICO"]
+    title_svg = "".join(
+        f'<text x="45" y="{56 + idx * 24}" fill="#e2e8f0" font-family="monospace" font-size="18" font-weight="bold">{html_lib.escape(line)}</text>'
+        for idx, line in enumerate(title_lines)
+    )
 
+    raw_alerta = str(case_data.get("alerta_sintoma", "")).strip()
+    alerta_lines = textwrap.wrap(raw_alerta, width=76)[:2]
+    alerta_svg = "".join(
+        f'<text x="82" y="{310 + idx * 20}" fill="#fca5a5" font-family="monospace" font-size="14">{html_lib.escape(line)}</text>'
+        for idx, line in enumerate(alerta_lines)
+    )
+
+    nodos = case_data.get("nodos", [])[:3]
     blocks_svg = []
     x_positions = [45, 315, 585]
     for idx, node in enumerate(nodos):
         x = x_positions[idx]
         fill, stroke, title_col, sub_col = palette.get(node.get("nivel", "ok"), palette["ok"])
-        name = html_lib.escape(str(node.get("nombre", f"Módulo {idx + 1}"))[:22])
-        state = html_lib.escape(str(node.get("estado", ""))[:26])
+        name_lines = textwrap.wrap(str(node.get("nombre", f"Módulo {idx + 1}")).strip(), width=21)[:2]
+        state_lines = textwrap.wrap(str(node.get("estado", "")).strip(), width=24)[:2]
+        name_svg = "".join(
+            f'<text x="{x + 14}" y="{142 + line_i * 19}" fill="{title_col}" font-family="monospace" font-size="15" font-weight="bold">{html_lib.escape(line)}</text>'
+            for line_i, line in enumerate(name_lines)
+        )
+        state_y_base = 188 if len(name_lines) > 1 else 174
+        state_svg = "".join(
+            f'<text x="{x + 14}" y="{state_y_base + line_i * 17}" fill="{sub_col}" font-family="monospace" font-size="13">{html_lib.escape(line)}</text>'
+            for line_i, line in enumerate(state_lines)
+        )
         blocks_svg.append(
-            f'<rect x="{x}" y="105" width="230" height="105" fill="{fill}" stroke="{stroke}" stroke-width="2.5" rx="8"/>'
-            f'<text x="{x + 16}" y="146" fill="{title_col}" font-family="monospace" font-size="16" font-weight="bold">{name}</text>'
-            f'<text x="{x + 16}" y="178" fill="{sub_col}" font-family="monospace" font-size="14">{state}</text>'
+            f'<rect x="{x}" y="110" width="230" height="125" fill="{fill}" stroke="{stroke}" stroke-width="2.5" rx="8"/>'
+            + name_svg
+            + state_svg
         )
 
     svg = (
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 360">'
-        '<rect width="860" height="360" fill="#0f172a" rx="14"/>'
-        '<rect x="20" y="20" width="820" height="320" fill="#1e293b" stroke="#38bdf8" stroke-width="2.5" rx="10"/>'
-        f'<text x="45" y="66" fill="#e2e8f0" font-family="monospace" font-size="19" font-weight="bold">{title}</text>'
-        '<line x1="275" y1="158" x2="315" y2="158" stroke="#38bdf8" stroke-width="4"/>'
-        '<line x1="545" y1="158" x2="585" y2="158" stroke="#f87171" stroke-width="4" stroke-dasharray="8,5"/>'
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 390">'
+        '<rect width="860" height="390" fill="#0f172a" rx="14"/>'
+        '<rect x="20" y="20" width="820" height="350" fill="#1e293b" stroke="#38bdf8" stroke-width="2.5" rx="10"/>'
+        + title_svg
+        + '<line x1="275" y1="172" x2="315" y2="172" stroke="#38bdf8" stroke-width="4"/>'
+        + '<line x1="545" y1="172" x2="585" y2="172" stroke="#f87171" stroke-width="4" stroke-dasharray="8,5"/>'
         + "".join(blocks_svg)
-        + '<circle cx="58" cy="272" r="12" fill="#ef4444" opacity="0.9"/>'
-        + f'<text x="82" y="278" fill="#fca5a5" font-family="monospace" font-size="15">{alerta}</text>'
+        + '<circle cx="58" cy="306" r="11" fill="#ef4444" opacity="0.9"/>'
+        + alerta_svg
         + "</svg>"
     )
     out_svg.write_text(svg, encoding="utf-8")
